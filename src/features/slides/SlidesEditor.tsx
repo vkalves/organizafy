@@ -44,6 +44,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const [step, setStep] = useState(0);
   const [overview, setOverview] = useState(false);
   const [idle, setIdle] = useState(false);
+  const [corner, setCorner] = useState(false);
   const [editingFullscreen, setEditingFullscreen] = useState(false);
   const fullscreen = presenting || editingFullscreen;
   useLayoutEffect(() => {
@@ -321,12 +322,18 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const leaveRef = useRef(leave); leaveRef.current = leave;
   useEffect(() => {
     if (!presenting) return;
-    let entered = !!document.fullscreenElement, timer = 0;
+    let entered = !!document.fullscreenElement, timer = 0, last = '';
     const screenChange = () => { if (document.fullscreenElement) entered = true; else if (entered) leaveRef.current(); };
-    const awake = () => { setIdle(false); clearTimeout(timer); timer = window.setTimeout(() => setIdle(true), 2200); };
-    awake();
+    // The pointer only shows while it is being moved, and the tiny controls only when it goes to their corner.
+    const awake = (e: PointerEvent) => {
+      const at = `${e.screenX},${e.screenY}`, moved = !!last && last !== at; last = at;
+      if (!moved || e.pointerType === 'touch') return;
+      setIdle(false); setCorner(e.clientX > window.innerWidth - 200 && e.clientY > window.innerHeight - 90);
+      clearTimeout(timer); timer = window.setTimeout(() => setIdle(true), 1200);
+    };
+    setIdle(true); setCorner(false); document.body.classList.add('slides-presenting');
     document.addEventListener('fullscreenchange', screenChange); window.addEventListener('pointermove', awake);
-    return () => { clearTimeout(timer); setIdle(false); document.removeEventListener('fullscreenchange', screenChange); window.removeEventListener('pointermove', awake); };
+    return () => { clearTimeout(timer); setIdle(false); document.body.classList.remove('slides-presenting'); document.removeEventListener('fullscreenchange', screenChange); window.removeEventListener('pointermove', awake); };
   }, [presenting]);
   useEffect(() => {
     if (!presenting) return;
@@ -356,8 +363,10 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     if (all.length) fly(all.reduce((best, s) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(best.box).x - at.x) ? s : best).box, 0);
   };
   const swipe = useRef<Viewport | null>(null), closeUp = useRef<string | null>(null);
-  const settle = (from: Viewport, to: Viewport) => {
+  const settle = (from: Viewport, to: Viewport, touch: boolean) => {
     const all = findScenes(nodesRef.current), scene = all[step];
+    // There is no button to leave, and a phone has no Esc key: a finger dragged down leaves.
+    if (touch && from.zoom === to.zoom && to.y - from.y > 110 && to.y - from.y > 2 * Math.abs(to.x - from.x)) return leave();
     if (overview || !scene || from.zoom !== to.zoom || Math.abs(to.zoom / cameraFor(scene.box, screen()).zoom - 1) > .05) return;
     const dx = to.x - from.x, at = middle(to);
     if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(to.y - from.y)) return go(step, 300);
@@ -510,7 +519,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         onNodesChange={onNodesChange} onNodeDragStart={checkpoint} onSelectionDragStart={checkpoint}
         onMove={(_, v) => { view.current = v; }}
         onMoveStart={(e, v) => { swipe.current = e ? v : null; if (e && !presenting) { focus.current = null; setOverview(false); } }}
-        onMoveEnd={(e, v) => { view.current = v; setViewport(v); if (e && presenting && swipe.current) settle(swipe.current, v); swipe.current = null; }}
+        onMoveEnd={(e, v) => { view.current = v; setViewport(v); if (e && presenting && swipe.current) settle(swipe.current, v, 'changedTouches' in e); swipe.current = null; }}
         nodesDraggable={!presenting && tool === 'select'} nodesConnectable={false} disableKeyboardA11y multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
         elementsSelectable={!presenting && tool === 'select'}
         panOnDrag={tool === 'hand' || presenting ? true : [1, 2]}
@@ -535,26 +544,29 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
           </g>}
         </svg>}
         {!presenting && (!nodes.length || blank) && <div className="slides-empty"><strong>{nodes.length ? 'Cena nova' : 'Uma tela. Todas as suas ideias.'}</strong><p>Escreva, cole uma imagem ou arraste um arquivo para cá.</p></div>}
-        {drawing ? <Panel position="top-center"><div className="slides-selection" role="toolbar" aria-label="Opções do desenho"><Colors label="Cor do lápis" value={penColor} onChange={setPenColor} /><Thickness value={penWidth} onChange={setPenWidth} /><button type="button" className="slides-textbutton" onClick={toggleDrawing}>Pronto</button></div></Panel>
-          : !presenting && selection.length > 0 && !editing && <Panel position="top-center"><SelectionBar selection={selection} patch={patch} setTextSize={setTextSize} checkpoint={checkpoint} caption={caption} arrange={arrange} layer={layer} duplicate={duplicate} remove={remove} /></Panel>}
-        {(presenting || nodes.length > 0) && <Panel position="bottom-center"><div className="slides-scenes" role="toolbar" aria-label="Cenas">
+        {presenting ? <span className="slides-scene-status sr-only" aria-live="polite">{overview ? `${scenes.length} cenas` : `${step + 1} / ${scenes.length}`}</span>
+          : drawing ? <Panel position="top-center"><div className="slides-selection" role="toolbar" aria-label="Opções do desenho"><Colors label="Cor do lápis" value={penColor} onChange={setPenColor} /><Thickness value={penWidth} onChange={setPenWidth} /><button type="button" className="slides-textbutton" onClick={toggleDrawing}>Pronto</button></div></Panel>
+          : selection.length > 0 && !editing && <Panel position="top-center"><SelectionBar selection={selection} patch={patch} setTextSize={setTextSize} checkpoint={checkpoint} caption={caption} arrange={arrange} layer={layer} duplicate={duplicate} remove={remove} /></Panel>}
+        {presenting && corner && !idle && <Panel position="bottom-right"><div className="slides-mini" role="toolbar" aria-label="Apresentação">
+          <span>{overview ? scenes.length : `${step + 1}/${scenes.length}`}</span>
+          <button type="button" title="Lápis (P)" aria-label="Lápis" aria-pressed={drawing} onClick={toggleDrawing}><Pencil /></button>
+          <button type="button" title="Sair (Esc)" aria-label="Sair da apresentação" onClick={leave}><X /></button>
+        </div></Panel>}
+        {!presenting && nodes.length > 0 && <Panel position="bottom-center"><div className="slides-scenes" role="toolbar" aria-label="Cenas">
           <IconButton label="Cena anterior" disabled={index === 0 && !overview} onClick={() => move(-1)}><ChevronLeft /></IconButton>
           <span className="slides-scene-count" aria-live="polite">{overview || index < 0 ? (blank ? 'Cena nova' : `${scenes.length} ${scenes.length === 1 ? 'cena' : 'cenas'}`) : `${index + 1} / ${scenes.length}`}</span>
           <IconButton label="Próxima cena" disabled={index === scenes.length - 1 && !overview} onClick={() => move(1)}><ChevronRight /></IconButton>
           <span className="slides-toolbar-divider" aria-hidden="true" />
-          {!presenting && <button type="button" className="slides-textbutton" title="Nova cena (N)" onClick={newScene}><Plus />Nova cena</button>}
+          <button type="button" className="slides-textbutton" title="Nova cena (N)" onClick={newScene}><Plus />Nova cena</button>
           <button type="button" className="slides-textbutton" title="Ver tudo (0)" onClick={() => overview ? go(step) : seeAll()}><Scan />Ver tudo</button>
-          {presenting ? <>
-            <IconButton label="Lápis" active={tool === 'pencil'} onClick={toggleDrawing}><Pencil /></IconButton>
-            <IconButton label="Sair da apresentação" onClick={leave}><X /></IconButton>
-          </> : <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="slides-tool" title="Opções da cena" aria-label="Opções da cena" disabled={!active}><MoreHorizontal /></button></DropdownMenuTrigger>
+          <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="slides-tool" title="Opções da cena" aria-label="Opções da cena" disabled={!active}><MoreHorizontal /></button></DropdownMenuTrigger>
             <DropdownMenuContent side="top" align="end" sideOffset={10} className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
               <DropdownMenuItem disabled={index <= 0} onSelect={() => shiftScene(-1)}><MoveLeft />Mover cena para a esquerda</DropdownMenuItem>
               <DropdownMenuItem disabled={index === scenes.length - 1} onSelect={() => shiftScene(1)}><MoveRight />Mover cena para a direita</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => { if (active) insert(copies(sceneNodes(active)), { after: active }); }}><Copy />Duplicar cena</DropdownMenuItem>
               <DropdownMenuSeparator /><DropdownMenuItem onSelect={removeScene}><Trash2 />Excluir cena</DropdownMenuItem>
             </DropdownMenuContent>
-          </DropdownMenu>}
+          </DropdownMenu>
         </div></Panel>}
       </ReactFlow>
     </div>
@@ -567,7 +579,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       <li>Você também pode colar (Ctrl+V) ou arrastar arquivos, e dar dois cliques no fundo para escrever ali.</li>
       <li>Em Desenhar, faça setas, círculos e rabiscos à mão, por cima de qualquer coisa. Aperte Esc quando terminar.</li>
       <li>Nova cena (N) abre um espaço vazio logo depois da cena atual.</li>
-      <li>Ao apresentar: clique, use as setas do teclado ou arraste para o lado para mudar de cena. A tecla 0 mostra tudo, P liga o lápis e Esc sai.</li>
+      <li>Ao apresentar: clique, use as setas do teclado ou arraste para o lado para mudar de cena. A tecla 0 mostra tudo, P liga o lápis e Esc sai. Nada aparece além do slide; leve o mouse ao canto de baixo, à direita, para ver o controle. No celular, arraste para baixo para sair.</li>
+      <li>Vídeo na apresentação: clique nele para tocar ou pausar.</li>
       <li>Roda do mouse: zoom. Espaço + arrastar: mover a tela. Ctrl+Z desfaz. Tudo é salvo sozinho.</li>
     </ul></DialogContent></Dialog>
   </div>;

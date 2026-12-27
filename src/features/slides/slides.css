@@ -129,9 +129,14 @@
 .slides-emoji-grid button{aspect-ratio:1;padding:6px;border-radius:9px}.slides-emoji-grid button:hover,.slides-emoji-grid button:focus-visible{background:hsl(var(--secondary));outline:none}
 .slides-emoji-grid img{width:100%;height:100%;object-fit:contain}
 .slides-picker .slides-logo-grid{max-height:300px}
-.slides-editor.is-presenting .slides-scenes{transition:opacity .25s;border-color:#27272a;background:#111113e6}
-.slides-editor.is-idle .slides-scenes{opacity:0;pointer-events:none}
-.slides-editor.is-idle .react-flow__pane,.slides-editor.is-idle .react-flow__node{cursor:none}
+.slides-editor.is-presenting .react-flow__pane,.slides-editor.is-presenting .react-flow__node{cursor:default}
+.slides-editor.is-idle *{cursor:none!important}
+.slides-editor.is-presenting *:focus{outline:none;box-shadow:none}
+.slides-editor .react-flow__panel:has(.slides-mini){margin:8px}
+.slides-mini{display:flex;align-items:center;gap:1px;color:#7c7c85;font-size:10px;line-height:1;font-variant-numeric:tabular-nums}
+.slides-mini span{padding:0 3px}.slides-mini button{display:grid;place-items:center;width:18px;height:18px;border-radius:5px}
+.slides-mini svg{width:11px;height:11px}.slides-mini button:hover,.slides-mini button[aria-pressed=true]{color:#fff;background:#ffffff1f}
+body.slides-presenting [data-sonner-toaster],body.slides-presenting [role=region][aria-label^=Notifications]{display:none!important}
 .slides-editor.is-presenting .react-flow__attribution{display:none}
 @container(max-width:800px){.slides-scenes .slides-textbutton,.slides-selection .slides-textbutton{font-size:11px;padding:0 7px}.slide-font-range{width:64px}}
 .slide-item.is-note{height:auto;min-height:100%;overflow:visible}

@@ -47,4 +47,18 @@ describe('video loading and drag area', () => {
     expect(screen.queryByTestId('video-drag-handle')).toBeNull();
     expect(screen.getByLabelText('Vídeo do slide')).toBe(player);
   });
+  it('shows only the picture while presenting and plays or pauses with a click', () => {
+    render(<VideoSlide src="https://example.com/video.mp4" presenting />);
+    const player = screen.getByLabelText('Vídeo do slide') as HTMLVideoElement;
+    const play = vi.spyOn(player, 'play').mockResolvedValue(), pause = vi.spyOn(player, 'pause').mockImplementation(() => undefined);
+    expect(player.controls).toBe(false);
+    expect(screen.queryByRole('status')).toBeNull();
+    fireEvent.click(player);
+    expect(play).toHaveBeenCalledOnce();
+    vi.spyOn(player, 'paused', 'get').mockReturnValue(false);
+    fireEvent.click(player);
+    expect(pause).toHaveBeenCalledOnce();
+    fireEvent.error(player);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
 });

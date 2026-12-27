@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SlidesEditor } from './SlidesEditor';
 import { emptySlides } from './types';
@@ -270,7 +270,7 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(after.map(n => n.data.text)).toEqual(['Um', 'Dois', 'Junto']);
     expect(after[2].position.x).toBe(before[0].x + 620 + 160);
   });
-  it('presents scene by scene with the keyboard, buttons and clicks, then goes back to editing', async () => {
+  it('presents scene by scene with the keyboard and clicks, with nothing else on screen, then goes back to editing', async () => {
     const { onSave } = setup();
     await write('Um');
     for (const text of ['Dois', 'Três']) { fireEvent.click(screen.getByRole('button', { name: 'Nova cena' })); await write(text); }
@@ -279,16 +279,20 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(canvas).toHaveClass('is-presenting', 'is-fullscreen');
     expect(screen.queryByRole('button', { name: 'Texto' })).toBeNull();
     expect(document.querySelector('.slides-header')).toBeNull();
-    expect(screen.getByText('1 / 3')).toBeVisible();
+    expect(within(canvas).queryAllByRole('button')).toHaveLength(0);
+    expect(within(canvas).queryAllByRole('toolbar')).toHaveLength(0);
+    expect(document.querySelector('.react-flow__panel:not(.react-flow__attribution)')).toBeNull();
+    expect(document.body).toHaveClass('slides-presenting');
+    expect(screen.getByText('1 / 3')).toHaveClass('sr-only');
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(screen.getByText('2 / 3')).toBeVisible();
     fireEvent.click(pane);
     expect(screen.getByText('3 / 3')).toBeVisible();
     fireEvent.keyDown(window, { key: ' ' });
     expect(screen.getByText('3 / 3')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Cena anterior' }));
+    fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(screen.getByText('2 / 3')).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'Ver tudo' }));
+    fireEvent.keyDown(window, { key: '0' });
     expect(screen.getByText('3 cenas')).toBeVisible();
     fireEvent.keyDown(window, { key: 'Home' });
     expect(screen.getByText('1 / 3')).toBeVisible();
@@ -296,6 +300,7 @@ describe('SlidesEditor interaction and persistence', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.getByTestId('slides-editor')).toBe(canvas);
     expect(canvas).not.toHaveClass('is-presenting');
+    expect(document.body).not.toHaveClass('slides-presenting');
     expect(await savedNodes(onSave, 3)).toHaveLength(3);
   });
   it('draws by hand and keeps the strokes of an arrow as one element', async () => {

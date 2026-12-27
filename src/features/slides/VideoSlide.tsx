@@ -22,7 +22,8 @@ export function VideoSlide({ src, name, presenting, onDimensions }: Props) {
   return <div className="slide-video">
     {!presenting && <div className="slide-video-handle" title="Arraste esta barra com a ferramenta de seleção para mover o vídeo" data-testid="video-drag-handle"><GripVertical aria-hidden="true" /><span>Arraste para mover</span></div>}
     <div className="slide-video-frame">
-      <video ref={player} className="nodrag nopan nowheel" src={src} controls playsInline preload="auto" aria-label={name || 'Vídeo do slide'}
+      <video ref={player} className={presenting ? undefined : 'nodrag nopan nowheel'} src={src} controls={!presenting} playsInline preload="auto" aria-label={name || 'Vídeo do slide'}
+        onClick={e => { if (presenting) { const video = e.currentTarget; if (video.paused) void video.play().catch(() => undefined); else video.pause(); } }}
         onLoadedMetadata={e => onDimensions?.(e.currentTarget.videoWidth, e.currentTarget.videoHeight)}
         onLoadedData={e => {
           onDimensions?.(e.currentTarget.videoWidth, e.currentTarget.videoHeight);
@@ -31,8 +32,8 @@ export function VideoSlide({ src, name, presenting, onDimensions }: Props) {
         }}
         onPlaying={() => { if (player.current?.videoWidth) setState('ready'); }}
         onError={e => { setError(videoErrorMessage(e.currentTarget.error?.code)); setState('error'); }} />
-      {state === 'loading' && <div role="status" className="slide-video-loading">Carregando vídeo…</div>}
-      {(state === 'error' || state === 'slow') && <div className="slide-video-message nodrag nopan nowheel" role="status">
+      {!presenting && state === 'loading' && <div role="status" className="slide-video-loading">Carregando vídeo…</div>}
+      {!presenting && (state === 'error' || state === 'slow') && <div className="slide-video-message nodrag nopan nowheel" role="status">
         <p>{state === 'slow' ? 'O vídeo está demorando para abrir. Tente reproduzir ou carregar novamente.' : error}</p>
         <button type="button" onClick={retry}><RefreshCw aria-hidden="true" />Tentar novamente</button>
       </div>}
