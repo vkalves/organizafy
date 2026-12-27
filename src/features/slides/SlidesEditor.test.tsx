@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SlidesEditor } from './SlidesEditor';
 import { emptySlides } from './types';
@@ -104,7 +104,8 @@ describe('SlidesEditor interaction and persistence', () => {
     const data = onSave.mock.lastCall[1];
     unmount();
     render(<SlidesEditor row={{ ...row(), data }} userId="tester" onSave={onSave} onBack={vi.fn()} onUpload={vi.fn()} />);
-    expect(await screen.findByText('Minha ideia')).toBeVisible();
+    // The thumbnail shows the same text, so look at the canvas itself.
+    expect(await within(document.querySelector<HTMLElement>('.slides-stage')!).findByText('Minha ideia')).toBeVisible();
   });
   it('serializes concurrent saves so the latest edit wins', async () => {
     let release: (value: boolean) => void;
