@@ -1,0 +1,143 @@
+{
+  "title": "Minha apresentação",
+  "data": {
+    "kind": "slides",
+    "version": 1,
+    "background": "#000000",
+    "showGrid": false,
+    "viewport": {
+      "x": 600,
+      "y": 400,
+      "zoom": 0.8
+    },
+    "nodes": [
+      {
+        "position": {
+          "x": -300,
+          "y": -48
+        },
+        "style": {
+          "width": 600,
+          "height": 96
+        },
+        "data": {
+          "kind": "text",
+          "text": "Sua ideia aqui",
+          "fontSize": 88,
+          "bold": true,
+          "tight": true,
+          "align": "center",
+          "color": "#ffffff"
+        }
+      },
+      {
+        "position": {
+          "x": 1500,
+          "y": -48
+        },
+        "style": {
+          "width": 800,
+          "height": 96
+        },
+        "data": {
+          "kind": "text",
+          "text": "Um ponto por cena",
+          "fontSize": 88,
+          "bold": true,
+          "tight": true,
+          "align": "center",
+          "color": "#ffffff"
+        }
+      },
+      {
+        "position": {
+          "x": 3500,
+          "y": -150
+        },
+        "style": {
+          "width": 300,
+          "height": 300
+        },
+        "data": {
+          "kind": "emoji",
+          "emoji": "1f381"
+        }
+      },
+      {
+        "position": {
+          "x": 5000,
+          "y": -48
+        },
+        "style": {
+          "width": 280,
+          "height": 96
+        },
+        "data": {
+          "kind": "text",
+          "text": "Antes",
+          "fontSize": 88,
+          "bold": true,
+          "tight": true,
+          "align": "center",
+          "color": "#ff3b30"
+        }
+      },
+      {
+        "position": {
+          "x": 5440,
+          "y": -60
+        },
+        "style": {
+          "width": 340,
+          "height": 120
+        },
+        "data": {
+          "kind": "drawing",
+          "color": "#ffffff",
+          "strokeWidth": 16,
+          "viewWidth": 340,
+          "viewHeight": 120,
+          "path": "M18,62 Q90,56 170,60 Q250,64 320,60 M276,18 Q300,42 320,60 Q300,80 274,104"
+        }
+      },
+      {
+        "position": {
+          "x": 5940,
+          "y": -48
+        },
+        "style": {
+          "width": 320,
+          "height": 96
+        },
+        "data": {
+          "kind": "text",
+          "text": "Depois",
+          "fontSize": 88,
+          "bold": true,
+          "tight": true,
+          "align": "center",
+          "color": "#5cff2e"
+        }
+      },
+      {
+        "position": {
+          "x": 7460,
+          "y": -48
+        },
+        "style": {
+          "width": 460,
+          "height": 96
+        },
+        "data": {
+          "kind": "text",
+          "text": "Obrigado!",
+          "fontSize": 88,
+          "bold": true,
+          "tight": true,
+          "align": "center",
+          "color": "#ffffff"
+        }
+      }
+    ]
+  }
+}

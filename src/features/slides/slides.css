@@ -84,3 +84,57 @@
 .slides-quickbar button:focus-visible,.slides-logo-grid button:focus-visible,.slides-element-list button:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:-2px}
 @container(max-width:800px){.slides-help,.slides-selection-count{display:none}.slides-save-status{max-width:95px;font-size:10px}.slides-elements{width:175px}.slides-tools{flex-wrap:wrap;justify-content:flex-end}.slides-editor>.slides-properties{max-height:130px}}
 @container(max-width:500px){.slides-elements{width:140px;padding:8px}.slides-header{padding:8px;gap:5px}.slides-header>input{font-size:14px}.slides-save-status{max-width:70px;font-size:9px}.slides-header>button:last-child{padding:8px;font-size:12px}.slides-editor>.slides-properties{padding:6px;max-height:120px}.slide-font-range{width:80px}.slides-quickbar{padding:6px}.slides-quickbar>button{padding:8px}.slides-logo-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+
+/* Endless black line of scenes. */
+.slides-stage{background:#000}
+.slides-stage.is-hand .react-flow__pane{cursor:grab}.slides-stage.is-hand .react-flow__pane.dragging{cursor:grabbing}
+.slides-quickbar{gap:2px}
+.slides-quickbar .slides-tool{padding:0;width:34px;height:34px}
+.slides-quickbar .slides-toolbar-divider{height:18px;flex-shrink:0}
+.slides-present{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 14px;border-radius:10px;font-size:13px;font-weight:600;flex-shrink:0}
+.slides-present svg{width:13px;height:13px;fill:currentColor}.slides-present:disabled{opacity:.45}
+.slide-text.is-tight{padding:0;overflow:visible;line-height:1.08;letter-spacing:-.045em;overflow-wrap:break-word}
+.slide-item:has(>.is-tight){overflow:visible}
+.slide-emoji{object-fit:contain}
+.slide-drawing svg{overflow:visible;display:block}
+.slides-editor .slide-frame{border-color:#3b9eff}
+.slides-editor .slide-corner{width:11px;height:11px;border-radius:3px;background:#fff;border:1.5px solid #3b9eff}
+.slides-editor .slide-side{width:7px;height:22px;border-radius:4px;background:#fff;border:1.5px solid #3b9eff}
+.slides-editor .react-flow__nodesselection-rect{border:1px dashed #3b9eff;background:transparent}
+.slides-editor .react-flow__selection{border:1px solid #3b9eff;background:#3b9eff1f}
+.slides-guide{position:absolute;pointer-events:none;border:0 solid #ff3b81;z-index:5}
+.slides-selection,.slides-scenes{display:flex;align-items:center;gap:2px;padding:4px;border:1px solid hsl(var(--border));border-radius:12px;background:hsl(var(--card)/.96);box-shadow:0 8px 28px #0008;font-size:12px;max-width:min(calc(100cqw - 24px),900px);overflow-x:auto;scrollbar-width:none}
+.slides-selection .slides-tool,.slides-scenes .slides-tool{width:32px;height:32px;border-radius:8px}
+.slides-textbutton{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-radius:8px;white-space:nowrap;color:hsl(var(--muted-foreground));flex-shrink:0}
+.slides-textbutton:hover{background:hsl(var(--secondary));color:hsl(var(--foreground))}
+.slides-textbutton svg{width:15px;height:15px}
+.slides-scene-count{min-width:58px;text-align:center;font-variant-numeric:tabular-nums;color:hsl(var(--foreground));white-space:nowrap}
+.slides-selection .slide-font-size{gap:2px}.slides-selection .slide-font-size .slides-tool{border:0;background:transparent}
+.slides-selection .slide-font-value{min-width:28px;padding-right:4px}
+.slides-colors{display:flex;align-items:center;gap:6px;padding:0 8px;flex-shrink:0}
+.slides-colors button{width:18px;height:18px;border-radius:50%;box-shadow:inset 0 0 0 1px #0004}
+.slides-colors button[aria-pressed=true]{outline:2px solid hsl(var(--foreground));outline-offset:2px}
+.slides-colors input[type=color]{width:20px;height:20px;padding:0;border:0;border-radius:50%;overflow:hidden;cursor:pointer;background:conic-gradient(red,yellow,lime,aqua,blue,magenta,red);-webkit-appearance:none;appearance:none}
+.slides-colors input[type=color]::-webkit-color-swatch-wrapper{padding:0}.slides-colors input[type=color]::-webkit-color-swatch{opacity:0}
+.slides-thickness{display:flex;align-items:center;gap:1px;flex-shrink:0}
+.slides-thickness button{display:grid;place-items:center;width:32px;height:32px;border-radius:8px}
+.slides-thickness i{width:16px;border-radius:9px;background:hsl(var(--foreground))}
+.slides-thickness button:hover,.slides-thickness button[aria-pressed=true]{background:hsl(var(--secondary))}
+.slides-empty{position:absolute;inset:0;z-index:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;pointer-events:none;text-align:center;color:#8e8e96;font-size:14px;padding:16px}
+.slides-empty strong{font-size:22px;font-weight:700;letter-spacing:-.02em;color:#f4f4f5}
+.slides-picker{width:348px;max-width:calc(100vw - 24px);padding:10px;border-radius:14px}
+.slides-picker>input{width:100%;height:36px;margin-bottom:8px;padding:0 12px;border-radius:9px;border:1px solid hsl(var(--border));background:hsl(var(--secondary));font-size:13px;outline:none}
+.slides-picker>p{padding:20px;text-align:center;font-size:13px;color:hsl(var(--muted-foreground))}
+.slides-emoji-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;max-height:300px;overflow-y:auto}
+.slides-emoji-grid button{aspect-ratio:1;padding:6px;border-radius:9px}.slides-emoji-grid button:hover,.slides-emoji-grid button:focus-visible{background:hsl(var(--secondary));outline:none}
+.slides-emoji-grid img{width:100%;height:100%;object-fit:contain}
+.slides-picker .slides-logo-grid{max-height:300px}
+.slides-editor.is-presenting .slides-scenes{transition:opacity .25s;border-color:#27272a;background:#111113e6}
+.slides-editor.is-idle .slides-scenes{opacity:0;pointer-events:none}
+.slides-editor.is-idle .react-flow__pane,.slides-editor.is-idle .react-flow__node{cursor:none}
+.slides-editor.is-presenting .react-flow__attribution{display:none}
+@container(max-width:800px){.slides-scenes .slides-textbutton,.slides-selection .slides-textbutton{font-size:11px;padding:0 7px}.slide-font-range{width:64px}}
+.slide-item.is-note{height:auto;min-height:100%;overflow:visible}
+.is-note .slide-text{height:auto;overflow:visible;field-sizing:content}
+@container(max-width:560px){.slides-header>button.slides-present:last-child,.slides-scenes .slides-textbutton{font-size:0;gap:0}.slides-header>button.slides-present:last-child{width:38px;padding:0;justify-content:center}.slides-header>.slides-tool[aria-label="Salvar agora"]{display:none}.slides-header{gap:2px}.slides-header>input{margin-left:4px}.slides-scene-count{min-width:48px}.slides-selection{flex-wrap:wrap;justify-content:center}}
+.slides-editor .react-flow__panel.top.center,.slides-editor .react-flow__panel.bottom.center{width:max-content;max-width:calc(100% - 24px)}
