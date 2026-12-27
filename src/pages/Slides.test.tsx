@@ -32,3 +32,27 @@ describe('importing slides from the library screen', () => {
     expect(screen.getByRole('button', { name: 'Escolher arquivo' })).toBeEnabled();
   });
 });
+describe('creating a presentation', () => {
+  beforeEach(() => mocks.create.mockImplementation(async input => ({ ...input, id: 'new', updated_at: new Date().toISOString() })));
+  it('starts from a template with the chosen name, format and theme', async () => {
+    render(<Slides />);
+    fireEvent.click(screen.getByRole('button', { name: 'Nova apresentação' }));
+    fireEvent.change(await screen.findByLabelText('Nome da apresentação'), { target: { value: 'Pitch da padaria' } });
+    fireEvent.click(screen.getByRole('button', { name: /Vender uma ideia/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Coral' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Criar apresentação' }));
+    expect(await screen.findByText(/Editor: Pitch da padaria/)).toBeVisible();
+    const { data } = mocks.create.mock.calls[0][0];
+    expect(data.pages.length).toBeGreaterThan(3);
+    expect(data.theme).toBe('coral');
+  });
+  it('turns a pasted text into slides', async () => {
+    render(<Slides />);
+    fireEvent.click(screen.getByRole('button', { name: 'Colar texto' }));
+    const input = await screen.findByLabelText('Texto dos slides');
+    fireEvent.change(input, { target: { value: '# Vendas\n## Agora\n- Um\n- Dois' } });
+    fireEvent.click(screen.getByRole('button', { name: /Criar/ }));
+    expect(await screen.findByText(/Editor: Vendas/)).toBeVisible();
+    expect(mocks.create.mock.calls[0][0].data.pages).toHaveLength(2);
+  });
+});
