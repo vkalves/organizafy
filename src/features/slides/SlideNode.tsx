@@ -1,22 +1,31 @@
-import { BrandIcon } from '../mindmap/BrandIcons';
-import { useContext } from 'react';
+import { useContext, useRef } from 'react';
+import { NodeResizeControl, NodeResizer, ResizeControlVariant, type NodeProps } from '@xyflow/react';
 import { SlideContext } from './context';
+import { StaticContent } from './SlideContent';
+import { textStyle } from './text';
 import { VideoSlide } from './VideoSlide';
-import { NodeResizer, type NodeProps } from '@xyflow/react';
 import type { SlideNode as SlideNodeType } from './types';
-export function SlideNode({ id, data, selected }: NodeProps<SlideNodeType>) {
+
+export function SlideNode({ id, data, selected, width }: NodeProps<SlideNodeType>) {
   const ctx = useContext(SlideContext);
-  const frameless = data.kind === 'image' || data.kind === 'drawing' || !data.background || data.background === 'transparent';
+  const start = useRef({ width: 1, fontSize: 1 });
+  const text = data.kind === 'text';
+  const frameless = !text && data.kind !== 'video' && data.kind !== 'logo' || !data.background || data.background === 'transparent';
+  const adjustable = selected && !ctx.presenting && ctx.editing !== id;
+  const className = `slide-text ${data.tight ? 'is-tight' : ''}`;
   return <>
-    <NodeResizer isVisible={selected && !ctx.presenting && ctx.editing !== id} minWidth={data.kind === 'text' ? 100 : 12} minHeight={data.kind === 'text' ? 60 : 12} keepAspectRatio={data.kind !== 'text'} onResizeStart={ctx.checkpoint} lineStyle={{ borderColor: '#a1a1aa' }} handleStyle={{ background: '#fafafa', borderColor: '#71717a', width: 8, height: 8 }} />
-    <div className={`slide-item ${frameless ? 'slide-frameless' : ''} ${data.kind === 'drawing' ? 'slide-drawing' : ''}`} style={{ background: data.background, color: data.color }} onDoubleClick={e => { if (data.kind === 'text' && !ctx.presenting) { e.stopPropagation(); ctx.checkpoint(); ctx.edit(id); } }}>
-      {data.kind === 'text' && (ctx.editing === id && !ctx.presenting ?
-        <textarea autoFocus aria-label="Texto do slide" className="nodrag nowheel slide-text" value={data.text || ''} style={{ fontSize: data.fontSize, fontWeight: data.bold ? 700 : 400, textAlign: data.align || 'left' }} onChange={e => ctx.patch(id, e.target.value)} onBlur={() => ctx.edit(null)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') ctx.edit(null); }} /> :
-        <div className="slide-text" style={{ fontSize: data.fontSize, fontWeight: data.bold ? 700 : 400, textAlign: data.align || 'left' }}>{data.text}</div>)}
-      {data.kind === 'logo' && <div className="slide-logo" role="img" aria-label={data.name || 'Logo'}><BrandIcon name={data.icon} width="100%" height="100%" /></div>}
+    <NodeResizer isVisible={adjustable} minWidth={12} minHeight={12} keepAspectRatio
+      onResizeStart={() => { ctx.checkpoint(); start.current = { width: width || 1, fontSize: data.fontSize }; }}
+      onResize={(_, size) => { if (text) ctx.scaleText(id, size.width / start.current.width, start.current.fontSize); }}
+      lineClassName="slide-frame" handleClassName="slide-corner" />
+    {text && adjustable && <NodeResizeControl position="right" variant={ResizeControlVariant.Handle} className="slide-side" minWidth={60} onResizeStart={ctx.checkpoint} onResize={(_, size) => ctx.widenText(id, size.width)} />}
+    <div className={`slide-item ${frameless ? 'slide-frameless' : ''} ${data.kind === 'drawing' ? 'slide-drawing' : ''} ${text && !data.tight ? 'is-note' : ''}`} style={{ background: data.kind === 'shape' ? undefined : data.background, color: data.color }} onDoubleClick={e => { if (text && !ctx.presenting) { e.stopPropagation(); ctx.checkpoint(); ctx.edit(id); } }}>
+      {text && (ctx.editing === id && !ctx.presenting ?
+        <textarea autoFocus aria-label="Texto do slide" rows={1} className={`nodrag nowheel ${className}`} value={data.text || ''} style={textStyle(data)} onFocus={e => e.target.select()} onChange={e => ctx.patch(id, e.target.value)} onBlur={() => ctx.edit(null)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') ctx.edit(null); }} /> :
+        <div className={className} style={textStyle(data)}>{data.text}</div>)}
       {data.kind === 'image' && <img draggable={false} src={data.src} alt={data.name || 'Imagem do slide'} onLoad={e => ctx.mediaSize(id, data.src, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)} onError={e => { e.currentTarget.alt = 'Não foi possível carregar esta imagem'; }} />}
-      {data.kind === 'video' && <VideoSlide src={data.src} name={data.name} presenting={ctx.presenting} onDimensions={(width, height) => ctx.mediaSize(id, data.src, width, height)} />}
-      {data.kind === 'drawing' && <svg width="100%" height="100%" viewBox={`0 0 ${data.viewWidth} ${data.viewHeight}`} preserveAspectRatio="none"><path d={data.path} fill="none" stroke={data.color} strokeWidth={data.strokeWidth} strokeLinecap="round" strokeLinejoin="round" /></svg>}
+      {data.kind === 'video' && <VideoSlide src={data.src} name={data.name} presenting={ctx.presenting} onDimensions={(w, h) => ctx.mediaSize(id, data.src, w, h)} />}
+      <StaticContent data={data} />
     </div>
   </>;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { cleanNodes, drawingNode, emptySlides, fitMediaNode, isSlideData, safeMediaUrl } from './types';
+import { cleanNodes, drawingNode, smoothPath, emptySlides, fitMediaNode, isSlideData, safeMediaUrl } from './types';
 import type { SlideNode } from './types';
 
 describe('freeform slide documents', () => {
@@ -14,6 +14,13 @@ describe('freeform slide documents', () => {
     expect(node.data.path).toBe('M5,55 L145,5');
     expect(node.style).toEqual({ width: 150, height: 60 });
     expect(drawingNode([{ x: 0, y: 0 }], '#fff', 2).data.path).toContain('l0.01,0');
+  });
+  it('smooths a hand-drawn line and keeps the strokes of one drawing together', () => {
+    const line = smoothPath([{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 20, y: 0 }, { x: 30, y: 10 }]);
+    expect(line).toBe('M0,0 Q10,10 15,5 Q20,0 30,10');
+    const arrow = drawingNode([[{ x: 0, y: 50 }, { x: 200, y: 50 }], [{ x: 170, y: 20 }, { x: 200, y: 50 }]], '#fff', 8);
+    expect(arrow.data.path!.match(/M/g)).toHaveLength(2);
+    expect(arrow.style).toEqual({ width: 220, height: 50 });
   });
   it('persists layout and appearance without transient selection or dragging state', () => {
     const node = { ...drawingNode([{ x: 1, y: 2 }], '#fff', 2), selected: true, dragging: true };

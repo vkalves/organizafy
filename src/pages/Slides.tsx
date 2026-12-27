@@ -5,8 +5,10 @@ import { toast } from 'sonner';
 import { useAuth } from '@/contexts/AuthContext';
 import { useSupabaseCrud } from '@/hooks/useSupabaseCrud';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { disposableFiles } from '@/features/slides/files';
 import { readSlideFile } from '@/features/slides/import';
 import { SlidePreview } from '@/features/slides/SlidePreview';
+import { openData } from '@/features/slides/scenes';
 import { SlidesEditor } from '@/features/slides/SlidesEditor';
 import { emptySlides, isSlideData, type SlideRow } from '@/features/slides/types';
 
@@ -78,7 +80,7 @@ export default function Slides() {
       <div className="relative min-w-0 flex-1 sm:max-w-sm"><Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" /><input aria-label="Buscar apresentações" placeholder="Buscar apresentações…" value={query} onChange={e => setQuery(e.target.value)} className="h-10 w-full rounded-[10px] border border-border bg-card pl-9 pr-4 text-sm focus:border-foreground/35 focus:outline-none" /></div>
       <div className="flex items-center gap-3"><p className="text-xs text-muted-foreground">{slides.length} {slides.length === 1 ? 'apresentação' : 'apresentações'}</p><select aria-label="Ordenar apresentações" value={sort} onChange={e => setSort(e.target.value)} className="h-10 rounded-[10px] border border-border bg-card px-3 text-sm focus:border-foreground/35 focus:outline-none"><option value="recent">Editadas recentemente</option><option value="name">Nome: A–Z</option><option value="elements">Mais elementos</option></select></div>
     </div>
-    {loading ? <p className="py-12 text-center text-sm text-muted-foreground">Carregando apresentações…</p> : !slides.length ? <div className="empty-state py-14"><Presentation className="h-7 w-7 text-muted-foreground/50" /><h2><strong>{query ? 'Nenhuma apresentação encontrada' : 'Suas ideias ganham espaço aqui'}</strong></h2><p>{query ? 'Tente outro nome.' : 'Crie um painel e adicione textos, imagens, vídeos e desenhos.'}</p></div> : <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">{slides.map(row => <article key={row.id} className="panel group relative overflow-hidden transition-colors hover:border-foreground/25"><button onClick={() => setOpen(row)} className="w-full text-left"><div className="flex h-36 items-center justify-center border-b border-border bg-background" style={{ backgroundColor: row.data.background, backgroundImage: row.data.showGrid === false ? 'none' : 'radial-gradient(hsl(0 0% 15%) 1px, transparent 1px)', backgroundSize: '26px 26px' }}><SlidePreview nodes={row.data.nodes} /></div><div className="p-4 pr-12"><h2 className="truncate text-sm font-medium">{row.title}</h2><p className="mt-1 text-xs text-muted-foreground">{row.data.nodes.length} elementos · Editado em {new Date(row.updated_at).toLocaleDateString('pt-BR')}</p></div></button><button aria-label={`Excluir ${row.title}`} title="Excluir apresentação" onClick={() => setDeleteRow(row)} className="absolute bottom-3.5 right-3 rounded-lg p-2 text-muted-foreground hover:bg-secondary hover:text-destructive"><Trash2 className="h-4 w-4" /></button></article>)}</div>}
+    {loading ? <p className="py-12 text-center text-sm text-muted-foreground">Carregando apresentações…</p> : !slides.length ? <div className="empty-state py-14"><Presentation className="h-7 w-7 text-muted-foreground/50" /><h2><strong>{query ? 'Nenhuma apresentação encontrada' : 'Suas ideias ganham espaço aqui'}</strong></h2><p>{query ? 'Tente outro nome.' : 'Crie um painel e adicione textos, imagens, vídeos e desenhos.'}</p></div> : <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">{slides.map(row => <article key={row.id} className="panel group relative overflow-hidden transition-colors hover:border-foreground/25"><button onClick={() => setOpen(row)} className="w-full text-left"><div className="flex h-36 items-center justify-center border-b border-border bg-background" style={{ backgroundColor: row.data.background || '#000000', backgroundImage: row.data.showGrid !== true ? 'none' : 'radial-gradient(hsl(0 0% 15%) 1px, transparent 1px)', backgroundSize: '26px 26px' }}><SlidePreview nodes={openData(row.data).nodes} /></div><div className="p-4 pr-12"><h2 className="truncate text-sm font-medium">{row.title}</h2><p className="mt-1 text-xs text-muted-foreground">{row.data.nodes.length} elementos · Editado em {new Date(row.updated_at).toLocaleDateString('pt-BR')}</p></div></button><button aria-label={`Excluir ${row.title}`} title="Excluir apresentação" onClick={() => setDeleteRow(row)} className="absolute bottom-3.5 right-3 rounded-lg p-2 text-muted-foreground hover:bg-secondary hover:text-destructive"><Trash2 className="h-4 w-4" /></button></article>)}</div>}
     <Dialog open={!!deleteRow} onOpenChange={v => { if (!v && !deleting) setDeleteRow(null); }}><DialogContent><DialogHeader><DialogTitle>Excluir apresentação?</DialogTitle></DialogHeader><p className="text-sm text-muted-foreground">“{deleteRow?.title}” será removida. Esta ação não pode ser desfeita.</p><div className="flex justify-end gap-2"><button disabled={deleting} className="rounded border border-border px-4 py-2" onClick={() => setDeleteRow(null)}>Cancelar</button><button disabled={deleting} className="rounded bg-destructive px-4 py-2 text-destructive-foreground" onClick={async () => {
       if (!deleteRow || !user) return;
       setDeleting(true);
@@ -86,10 +88,11 @@ export default function Slides() {
         // Delete owned media only after the board is removed. Listing also includes removed/undone uploads.
         if (!await remove(deleteRow.id)) return;
         try { localStorage.removeItem(`organizafyd:slides:${user.id}:${deleteRow.id}`); } catch { /* Cache may be disabled. */ }
-        const folder = `${user.id}/slides/${deleteRow.id}`;
-        const { data: files, error: listError } = await storage.from('media').list(folder, { limit: 1000 });
-        if (!listError && files?.length) {
-          const { error } = await storage.from('media').remove(files.map(f => `${folder}/${f.name}`));
+        const { data: files, error: listError } = await storage.from('media').list(`${user.id}/slides/${deleteRow.id}`, { limit: 1000 });
+        // Something copied to another presentation still shows the same file: keep it.
+        const paths = disposableFiles(deleteRow, data.filter(row => row.id !== deleteRow.id && isSlideData(row.data)), user.id, listError ? [] : (files ?? []).map(f => f.name));
+        if (paths.length) {
+          const { error } = await storage.from('media').remove(paths);
           if (error) toast.warning('Apresentação excluída. Alguns arquivos não puderam ser limpos.');
         }
         setDeleteRow(null);

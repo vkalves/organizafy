@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { findScenes } from './scenes';
 import { parseSlideFile, readSlideFile, MAX_SLIDE_FILE_BYTES } from './import';
 const sample = () => ({ title: 'Meu slide', data: { kind: 'slides', version: 1, background: '#000000', showGrid: false, nodes: [{ id: 'a', position: { x: 20, y: 40 }, style: { width: 420, height: 120 }, data: { kind: 'text', text: 'Olá' } }] } });
 describe('slide file validation', () => {
@@ -8,6 +10,15 @@ describe('slide file validation', () => {
     expect(result.data).toMatchObject({ background: '#000000', showGrid: false, viewport: { x: 80, y: 80, zoom: 1 } });
     expect(result.data.nodes[0].id).not.toBe('a');
     expect(result.data.nodes[0]).toMatchObject({ type: 'slide', data: { text: 'Olá', color: '#ffffff', fontSize: 36 }, style: { width: 420, height: 120 } });
+  });
+  it('offers a sample file that opens as a line of scenes', () => {
+    const { data } = parseSlideFile(readFileSync('public/templates/slide-organizafyd.json', 'utf8'));
+    expect(findScenes(data.nodes)).toHaveLength(5);
+    expect(data.nodes.map(n => n.data.kind)).toEqual(expect.arrayContaining(['text', 'emoji', 'drawing']));
+  });
+  it('rejects an unknown emoji', () => {
+    const input = sample(); Object.assign(input.data.nodes[0].data, { kind: 'emoji', emoji: '../segredo' });
+    expect(() => parseSlideFile(JSON.stringify(input))).toThrow('Emoji desconhecido');
   });
   it('strips storage paths, hidden flags, foreign parents and arbitrary CSS', () => {
     const input = sample();
