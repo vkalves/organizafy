@@ -28,6 +28,7 @@ export const EMOJIS: { id: string; char: string; words: string }[] = [
   { id: '274c', char: '❌', words: 'errado nao x vermelho' },
   { id: '26a0-fe0f', char: '⚠️', words: 'atencao cuidado alerta' },
   { id: '1f6ab', char: '🚫', words: 'proibido nao' },
+  { id: '1f51e', char: '🔞', words: '+18 18+ mais 18 maior de 18 anos adulto proibido menores' },
   { id: '2753', char: '❓', words: 'pergunta duvida interrogacao' },
   { id: '2757', char: '❗', words: 'exclamacao importante' },
   { id: '1f4af', char: '💯', words: 'cem perfeito' },
