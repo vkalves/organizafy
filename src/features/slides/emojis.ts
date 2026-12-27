@@ -1,4 +1,4 @@
-/** 3D emojis by Microsoft (Fluent Emoji, MIT License), served from public/emoji. The words are for search. */
+/** iPhone emojis (Apple Color Emoji, artwork by Apple Inc.), served from public/emoji. The words are for search. */
 export const EMOJIS: { id: string; char: string; words: string }[] = [
   { id: '1f381', char: '🎁', words: 'presente bonus gift natal' },
   { id: '1f525', char: '🔥', words: 'fogo quente bombando' },
