@@ -86,10 +86,19 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
 
   // --- Camera and scenes
   const screen = () => { const r = stage.current?.getBoundingClientRect(); return { width: r?.width || 1000, height: r?.height || 600 }; };
+  /** While the camera is on its way: when it arrives. A press of the mouse stops it halfway. */
+  const flight = useRef<{ box: Box; closest?: number; until: number } | null>(null);
+  /** Someone zoomed or dragged while presenting: the view stays where they left it. */
+  const moved = useRef(false);
+  /** The element shown up close in a presentation with a single scene. */
+  const closeUp = useRef<string | null>(null);
   const fly = (box: Box, ms = duration, closest?: number) => {
-    const size = screen(), { x, y, zoom } = cameraFor(box, size, closest);
+    const size = screen(), { x, y, zoom } = cameraFor(box, size, closest), trip = ms ? { box, closest, until: performance.now() + ms } : null;
+    moved.current = false; flight.current = trip;
+    if (trip) setTimeout(() => { if (flight.current === trip && Math.abs(view.current.zoom / zoom - 1) < .01 && Math.abs(view.current.x - size.width / 2 + x * zoom) < 2) flight.current = null; }, ms + 60);
     void flow.setViewport({ x: size.width / 2 - x * zoom, y: size.height / 2 - y * zoom, zoom }, { duration: ms, ease: easing, interpolate: 'linear' });
   };
+  const resume = () => { if (flight.current) fly(flight.current.box, 300, flight.current.closest); };
   const scenes = useMemo(() => findScenes(nodes), [nodes]);
   const middle = (v = view.current) => { const size = screen(); return { x: (size.width / 2 - v.x) / v.zoom, y: (size.height / 2 - v.y) / v.zoom }; };
   const zoomedOut = (all: Scene[]) => all.length > 1 && view.current.zoom < cameraFor(all[0].box, screen()).zoom * .6 && view.current.zoom < .5;
@@ -119,7 +128,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     const all = findScenes(nodesRef.current);
     if (!all.length) return;
     const to = Math.max(0, Math.min(all.length - 1, index));
-    setStep(to); setOverview(false); [focus.current] = all[to].ids;
+    setStep(to); setOverview(false); closeUp.current = null; [focus.current] = all[to].ids;
     if (!presenting) deselect();
     fly(all[to].box, ms);
   };
@@ -331,9 +340,12 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       setIdle(false); setCorner(e.clientX > window.innerWidth - 200 && e.clientY > window.innerHeight - 90);
       clearTimeout(timer); timer = window.setTimeout(() => setIdle(true), 1200);
     };
+    // Zooming waits for the camera to arrive, instead of stopping it between two scenes.
+    const wait = (e: WheelEvent) => { if (flight.current && performance.now() < flight.current.until) { e.preventDefault(); e.stopPropagation(); } };
+    const area = stage.current; area?.addEventListener('wheel', wait, { capture: true, passive: false });
     setIdle(true); setCorner(false); document.body.classList.add('slides-presenting');
     document.addEventListener('fullscreenchange', screenChange); window.addEventListener('pointermove', awake);
-    return () => { clearTimeout(timer); setIdle(false); document.body.classList.remove('slides-presenting'); document.removeEventListener('fullscreenchange', screenChange); window.removeEventListener('pointermove', awake); };
+    return () => { clearTimeout(timer); setIdle(false); area?.removeEventListener('wheel', wait, { capture: true }); document.body.classList.remove('slides-presenting'); document.removeEventListener('fullscreenchange', screenChange); window.removeEventListener('pointermove', awake); };
   }, [presenting]);
   useEffect(() => {
     if (!presenting) return;
@@ -345,7 +357,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   // Keep the same thing in the middle when the space available changes.
   const resized = useRef((_size: { width: number; height: number }, _old: { width: number; height: number }) => {});
   resized.current = (size, old) => {
-    if (presenting) { if (overview) seeAll(); else go(step, 0); return; }
+    if (presenting && !moved.current) { if (overview) seeAll(); else go(step, 0); return; }
     const v = view.current, scale = (s: typeof size) => Math.min(s.width / 1920, s.height / 1080), zoom = Math.min(5, Math.max(.02, v.zoom * scale(size) / scale(old)));
     void flow.setViewport({ x: size.width / 2 - (old.width / 2 - v.x) / v.zoom * zoom, y: size.height / 2 - (old.height / 2 - v.y) / v.zoom * zoom, zoom });
   };
@@ -362,30 +374,45 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     const all = findScenes(nodesRef.current), at = initial.data === row.data ? middle() : { x: -Infinity, y: 0 };
     if (all.length) fly(all.reduce((best, s) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(best.box).x - at.x) ? s : best).box, 0);
   };
-  const swipe = useRef<Viewport | null>(null), closeUp = useRef<string | null>(null);
-  const settle = (from: Viewport, to: Viewport, touch: boolean) => {
-    const all = findScenes(nodesRef.current), scene = all[step];
+  const swipe = useRef<Viewport | null>(null);
+  /** After a gesture while presenting. Only a drag to the side of a whole scene changes the scene; anything else stays as it was left. */
+  const settle = (from: Viewport, to: Viewport, e: Event) => {
+    const all = findScenes(nodesRef.current), scene = all[step], dx = to.x - from.x, dy = to.y - from.y;
+    if (dx || dy || from.zoom !== to.zoom) moved.current = true;
+    if (!scene || (from.zoom !== to.zoom && (e.type === 'wheel' || !flight.current))) { flight.current = null; return; }
+    // On the way to a scene the zoom is still changing, but it counts as being there.
+    const closer = to.zoom / cameraFor(scene.box, screen()).zoom, whole = flight.current ? !flight.current.closest : closer < 1.005 && closer > .9;
     // There is no button to leave, and a phone has no Esc key: a finger dragged down leaves.
-    if (touch && from.zoom === to.zoom && to.y - from.y > 110 && to.y - from.y > 2 * Math.abs(to.x - from.x)) return leave();
-    if (overview || !scene || from.zoom !== to.zoom || Math.abs(to.zoom / cameraFor(scene.box, screen()).zoom - 1) > .05) return;
-    const dx = to.x - from.x, at = middle(to);
-    if (Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(to.y - from.y)) return go(step, 300);
-    const nearest = all.reduce((best, s, i) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(all[best].box).x - at.x) ? i : best, step);
-    go(dx < 0 ? Math.max(nearest, step + 1) : Math.min(nearest, step - 1), 450);
+    if ('changedTouches' in e && closer < 1.05 && dy > 110 && dy > 2 * Math.abs(dx)) return leave();
+    if (!overview && whole && Math.abs(dx) >= 50 && Math.abs(dx) >= Math.abs(dy)) {
+      const at = middle(to), nearest = all.reduce((best, s, i) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(all[best].box).x - at.x) ? i : best, step);
+      const next = dx < 0 ? Math.max(nearest, step + 1) : Math.min(nearest, step - 1);
+      if (all[next]) return go(next, 450);
+    }
+    resume();
   };
-  const clickScene = (id?: string, at?: Point) => {
-    const all = findScenes(nodesRef.current);
-    const to = id ? all.findIndex(s => s.ids.has(id)) : overview && at ? all.reduce((best, s, i) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(all[best].box).x - at.x) ? i : best, 0) : step;
-    const node = id && all.length === 1 && nodesRef.current.length > 1 && !overview && closeUp.current !== id ? nodesRef.current.find(n => n.id === id) : undefined;
-    closeUp.current = node?.id ?? null;
+  const clickScene = (e: { clientX: number; clientY: number; detail: number }, id?: string) => {
+    const all = findScenes(nodesRef.current), at = point(e);
+    const to = id ? all.findIndex(s => s.ids.has(id)) : overview ? all.reduce((best, s, i) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(all[best].box).x - at.x) ? i : best, 0) : step;
+    if (overview || to !== step) return go(to);
+    if (step < all.length - 1) return move(1);
+    // Nothing comes after the last scene, so a click leaves the view alone, except to finish a trip that the press stopped.
+    if (all.length > 1 || nodesRef.current.length < 2) return resume();
     // With everything in a single scene, clicking shows one element up close and clicking again goes back.
-    if (node) fly(boxOf(node), duration, 2.5); else if (overview || to !== step) go(to); else move(1);
+    if (moved.current || e.detail > 1) return resume();
+    const node = id && closeUp.current !== id ? nodesRef.current.find(n => n.id === id) : undefined;
+    if (node) { closeUp.current = node.id; fly(boxOf(node), duration, 2.5); } else if (closeUp.current) go(step); else resume();
   };
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
       const command = e.ctrlKey || e.metaKey, letter = e.key.toLowerCase();
+      // Zooms the slide and not the page, which would bring the scene back to its place.
+      if (presenting && !e.altKey && ['+', '=', '-', '_'].includes(e.key)) {
+        e.preventDefault(); if (flight.current && performance.now() < flight.current.until) return;
+        flight.current = null; moved.current = true; void (e.key === '+' || e.key === '=' ? flow.zoomIn : flow.zoomOut)({ duration: duration / 4 }); return;
+      }
       if (command) {
         if (letter === 's') { e.preventDefault(); void flushRef.current(); }
         else if (letter === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
@@ -518,16 +545,16 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         onInit={openAt}
         onNodesChange={onNodesChange} onNodeDragStart={checkpoint} onSelectionDragStart={checkpoint}
         onMove={(_, v) => { view.current = v; }}
-        onMoveStart={(e, v) => { swipe.current = e ? v : null; if (e && !presenting) { focus.current = null; setOverview(false); } }}
-        onMoveEnd={(e, v) => { view.current = v; setViewport(v); if (e && presenting && swipe.current) settle(swipe.current, v, 'changedTouches' in e); swipe.current = null; }}
+        onMoveStart={(e, v) => { if (!e) return; swipe.current = v; if (!presenting) { focus.current = null; setOverview(false); } }}
+        onMoveEnd={(e, v) => { view.current = v; setViewport(v); if (!e) return; if (presenting && swipe.current) settle(swipe.current, v, e); swipe.current = null; }}
         nodesDraggable={!presenting && tool === 'select'} nodesConnectable={false} disableKeyboardA11y multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
         elementsSelectable={!presenting && tool === 'select'}
         panOnDrag={tool === 'hand' || presenting ? true : [1, 2]}
         selectionOnDrag={!presenting && tool === 'select'} panActivationKeyCode={presenting ? null : 'Space'}
-        zoomOnScroll zoomOnPinch zoomOnDoubleClick={false} deleteKeyCode={null}
-        onPaneClick={e => { setEditing(null); if (presenting) clickScene(undefined, point(e)); }}
+        zoomOnScroll zoomOnPinch zoomOnDoubleClick={false} deleteKeyCode={null} paneClickDistance={4}
+        onPaneClick={e => { setEditing(null); if (presenting) clickScene(e); }}
         onNodeClick={(e, n) => {
-          if (presenting) { if (n.data.kind !== 'video') clickScene(n.id); }
+          if (presenting) { if (n.data.kind !== 'video') clickScene(e, n.id); else resume(); }
           // A plain click picks one element out of a group.
           else if (tool === 'select' && !e.shiftKey && !e.ctrlKey && !e.metaKey && nodesRef.current.filter(i => i.selected).length > 1) apply(onlySelect(nodesRef.current, new Set([n.id])));
         }}
@@ -580,6 +607,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       <li>Em Desenhar, faça setas, círculos e rabiscos à mão, por cima de qualquer coisa. Aperte Esc quando terminar.</li>
       <li>Nova cena (N) abre um espaço vazio logo depois da cena atual.</li>
       <li>Ao apresentar: clique, use as setas do teclado ou arraste para o lado para mudar de cena. A tecla 0 mostra tudo, P liga o lápis e Esc sai. Nada aparece além do slide; leve o mouse ao canto de baixo, à direita, para ver o controle. No celular, arraste para baixo para sair.</li>
+      <li>Zoom na apresentação: roda do mouse ou as teclas + e -. A tela fica onde você deixar; mude de cena para voltar ao normal.</li>
       <li>Vídeo na apresentação: clique nele para tocar ou pausar.</li>
       <li>Roda do mouse: zoom. Espaço + arrastar: mover a tela. Ctrl+Z desfaz. Tudo é salvo sozinho.</li>
     </ul></DialogContent></Dialog>

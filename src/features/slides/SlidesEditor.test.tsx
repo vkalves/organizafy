@@ -303,6 +303,16 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(document.body).not.toHaveClass('slides-presenting');
     expect(await savedNodes(onSave, 3)).toHaveLength(3);
   });
+  it('zooms the slide with the keyboard while presenting, instead of the whole page', async () => {
+    setup(); await write('Um');
+    const press = (key: string, extra = {}) => { const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }); window.dispatchEvent(event); return event.defaultPrevented; };
+    expect(press('+', { ctrlKey: true })).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Apresentar' }));
+    expect(press('+')).toBe(true);
+    expect(press('=', { ctrlKey: true })).toBe(true);
+    expect(press('-', { ctrlKey: true })).toBe(true);
+    expect(screen.getByText('1 / 1')).toBeInTheDocument();
+  });
   it('draws by hand and keeps the strokes of an arrow as one element', async () => {
     const { onSave } = setup();
     fireEvent.click(screen.getByRole('button', { name: 'Desenhar' }));
