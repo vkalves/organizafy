@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { ArrowDownToLine, ArrowUpToLine, AlignCenter, AlignLeft, AlignRight, Bold, Captions, Columns3, Copy, GalleryHorizontal, LayoutGrid, Minus, Plus, Rows3, Trash2 } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { BrandIcon, MIND_ICONS, type MindIconName } from '../mindmap/BrandIcons';
+import { BrandIcon, type MindIconName } from '../mindmap/BrandIcons';
 import { EMOJIS, emojiUrl } from './emojis';
+import { isPlainLogo, LOGOS, logoUrl } from './logos';
 import type { SlideItem, SlideNode } from './types';
 
 export function IconButton({ label, children, onClick, active, disabled }: { label: string; children: ReactNode; onClick: () => void; active?: boolean; disabled?: boolean }) {
@@ -39,10 +40,12 @@ export function EmojiPicker({ icon, onPick }: { icon: ReactNode; onPick: (id: st
     return found.length ? <div className="slides-emoji-grid">{found.map(e => <button key={e.id} type="button" title={e.words.split(' ')[0]} aria-label={e.words.split(' ')[0]} onClick={() => { close(); onPick(e.id); }}><img loading="lazy" src={emojiUrl(e.id)} alt={e.char} /></button>)}</div> : <p>Nenhum emoji encontrado.</p>;
   }}</Picker>;
 }
-export function LogoPicker({ icon, onPick }: { icon: ReactNode; onPick: (id: MindIconName, name: string) => void }) {
+export function LogoPicker({ icon, onPick }: { icon: ReactNode; onPick: (id: string, name: string) => void }) {
   return <Picker label="Logo" icon={icon} search="Buscar logos">{(query, close) => {
-    const found = MIND_ICONS.filter(i => i.id !== 'none' && i.label.toLocaleLowerCase('pt-BR').includes(query));
-    return found.length ? <div className="slides-logo-grid">{found.map(i => <button key={i.id} type="button" onClick={() => { close(); onPick(i.id, i.label); }}><BrandIcon name={i.id} /><span>{i.label}</span></button>)}</div> : <p>Nenhum logo encontrado.</p>;
+    const found = LOGOS.filter(i => `${i.label} ${i.words}`.toLowerCase().includes(query)), groups = [...new Set(found.map(i => i.group))];
+    return found.length ? <div className="slides-logo-list">{groups.map(group => <section key={group} aria-label={group}><h3>{group}</h3><div className="slides-logo-grid">
+      {found.filter(i => i.group === group).map(i => <button key={i.id} type="button" onClick={() => { close(); onPick(i.id, i.label); }}>{isPlainLogo(i.id) ? <BrandIcon name={i.id as MindIconName} /> : <img loading="lazy" src={logoUrl(i.id)} alt="" />}<span>{i.label}</span></button>)}
+    </div></section>)}</div> : <p>Nenhum logo encontrado.</p>;
   }}</Picker>;
 }
 
@@ -66,7 +69,7 @@ export function SelectionBar({ selection, patch, setTextSize, checkpoint, captio
       <IconButton label="Negrito" active={!!data.bold} onClick={() => patch({ bold: !data.bold })}><Bold /></IconButton>
       {(['left', 'center', 'right'] as const).map((align, i) => <IconButton key={align} label={['Alinhar à esquerda', 'Centralizar texto', 'Alinhar à direita'][i]} active={(data.align || 'left') === align} onClick={() => patch({ align })}>{[<AlignLeft key="l" />, <AlignCenter key="c" />, <AlignRight key="r" />][i]}</IconButton>)}
     </>}
-    {all('text', 'drawing', 'logo') && <Colors value={data.color} onChange={color => patch({ color })} />}
+    {selection.every(n => ['text', 'drawing'].includes(n.data.kind) || (n.data.kind === 'logo' && isPlainLogo(n.data.icon))) && <Colors value={data.color} onChange={color => patch({ color })} />}
     {text && !data.tight && <button type="button" className="slides-textbutton" onClick={() => patch({ background: data.background === 'transparent' ? '#18181b' : 'transparent' })}>{data.background === 'transparent' ? 'Com fundo' : 'Sem fundo'}</button>}
     {all('drawing') && <Thickness value={data.strokeWidth ?? 16} onChange={strokeWidth => patch({ strokeWidth })} />}
     {selection.length === 1 && all('image', 'video', 'emoji', 'logo') && <button type="button" className="slides-textbutton" onClick={caption}><Captions />Título em cima</button>}

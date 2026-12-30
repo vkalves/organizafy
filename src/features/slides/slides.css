@@ -128,7 +128,13 @@
 .slides-emoji-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:2px;max-height:300px;overflow-y:auto}
 .slides-emoji-grid button{aspect-ratio:1;padding:6px;border-radius:9px}.slides-emoji-grid button:hover,.slides-emoji-grid button:focus-visible{background:hsl(var(--secondary));outline:none}
 .slides-emoji-grid img{width:100%;height:100%;object-fit:contain}
-.slides-picker .slides-logo-grid{max-height:300px}
+.slides-logo-list{max-height:min(420px,56dvh);overflow-y:auto}
+.slides-logo-list h3{margin:4px 2px 6px;font-size:11px;font-weight:600;color:hsl(var(--muted-foreground))}.slides-logo-list section+section h3{margin-top:14px}
+.slides-picker .slides-logo-grid{max-height:none;gap:4px;overflow:visible}
+.slides-picker .slides-logo-grid button{gap:7px;padding:10px 2px 8px;border-color:transparent;background:#000;line-height:1.2;min-width:0}
+.slides-picker .slides-logo-grid button:hover{background:hsl(var(--secondary))}
+.slides-logo-grid img,.slides-picker .slides-logo-grid svg{width:36px;height:36px;object-fit:contain}
+.slides-logo-grid span{max-width:100%;overflow-wrap:anywhere}
 .slides-editor.is-presenting .react-flow__pane,.slides-editor.is-presenting .react-flow__node{cursor:default}
 .slides-editor.is-idle *{cursor:none!important}
 .slides-editor.is-presenting *:focus{outline:none;box-shadow:none}

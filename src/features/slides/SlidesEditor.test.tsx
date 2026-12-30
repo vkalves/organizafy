@@ -53,11 +53,12 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(screen.queryByRole('button', { name: 'Instagram' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Telegram' }));
     expect(await screen.findByRole('img', { name: 'Telegram' })).toBeVisible();
-    fireEvent.change(screen.getByLabelText('Cor do conteúdo'), { target: { value: '#0088cc' } });
+    expect(screen.getByRole('img', { name: 'Telegram' })).toHaveAttribute('src', '/logos/telegram.svg');
+    expect(screen.queryByLabelText('Cor do conteúdo')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Salvar agora' }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const data = onSave.mock.lastCall[1];
-    expect(data.nodes[0].data).toMatchObject({ kind: 'logo', icon: 'telegram', color: '#0088cc', background: 'transparent' });
+    expect(data.nodes[0].data).toMatchObject({ kind: 'logo', icon: 'telegram', background: 'transparent' });
     unmount();
     render(<SlidesEditor row={{ ...row(), data }} userId="tester" onSave={onSave} onBack={vi.fn()} onUpload={vi.fn()} />);
     expect(await screen.findByRole('img', { name: 'Telegram' })).toBeVisible();
@@ -312,6 +313,18 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(press('=', { ctrlKey: true })).toBe(true);
     expect(press('-', { ctrlKey: true })).toBe(true);
     expect(screen.getByText('1 / 1')).toBeInTheDocument();
+  });
+  it('groups the logos, finds them by other names and lets only the plain ones change color', async () => {
+    const { onSave } = setup();
+    fireEvent.click(screen.getByRole('button', { name: 'Logo' }));
+    expect(within(screen.getByRole('region', { name: 'Redes sociais' })).getByRole('button', { name: 'TikTok' })).toBeVisible();
+    expect(screen.getByRole('region', { name: 'Vendas e pagamentos' })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Buscar logos'), { target: { value: 'zap' } });
+    expect(screen.getByRole('button', { name: 'WhatsApp' })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Buscar logos'), { target: { value: 'site' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Site' }));
+    fireEvent.change(await screen.findByLabelText('Cor do conteúdo'), { target: { value: '#0088cc' } });
+    expect((await savedNodes(onSave, 1))[0].data).toMatchObject({ kind: 'logo', icon: 'website', color: '#0088cc' });
   });
   it('draws by hand and keeps the strokes of an arrow as one element', async () => {
     const { onSave } = setup();
