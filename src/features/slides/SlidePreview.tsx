@@ -1,9 +1,10 @@
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { Play } from 'lucide-react';
 import { StaticContent } from './SlideContent';
-import { boundsOf, boxOf, cameraFor, CLOSE_UP, findScenes, type Box } from './scenes';
+import { openData } from './open';
+import { boundsOf, boxOf, cameraFor, contentsOf, SCREEN, type Box } from './scenes';
 import { textStyle } from './text';
-import type { SlideNode } from './types';
+import type { SlideData, SlideNode } from './types';
 
 /** The picture that the player on the panel is showing, so that a thumbnail does not download the video again. */
 function VideoFrame({ id }: { id: string }) {
@@ -46,17 +47,17 @@ export function Picture({ nodes, view, live = false, className }: { nodes: Slide
 }
 
 /** A scene as it fills the screen while presenting. */
-export function ScenePicture({ nodes, box }: { nodes: SlideNode[]; box: Box }) {
-  const { x, y, zoom } = cameraFor(box, { width: 1920, height: 1080 }, CLOSE_UP), width = 1920 / zoom, height = 1080 / zoom;
+export function ScenePicture({ nodes }: { nodes: SlideNode[] }) {
+  const box = boundsOf(nodes.map(boxOf));
+  if (!box) return null;
+  const { x, y, zoom } = cameraFor(box, SCREEN), width = SCREEN.width / zoom, height = SCREEN.height / zoom;
   return <Picture live nodes={nodes} view={{ x: x - width / 2, y: y - height / 2, width, height }} />;
 }
 
 // A long line of scenes would be unreadable in a card, so only the first one is shown.
-export function SlidePreview({ nodes: all }: { nodes: SlideNode[] }) {
-  const [first] = findScenes(all);
-  if (!first) return <span className="text-xs text-muted-foreground">Tela em branco</span>;
-  const nodes = all.filter(node => first.ids.has(node.id));
-  const box = boundsOf(nodes.map(boxOf))!;
+export const SlidePreview = memo(function SlidePreview({ data }: { data: SlideData }) {
+  const nodes = contentsOf(openData(data)).find(list => list.length), box = nodes && boundsOf(nodes.map(boxOf));
+  if (!box) return <span className="text-xs text-muted-foreground">Tela em branco</span>;
   const pad = Math.max(30, box.width * .08);
   return <Picture className="h-full w-full p-3" nodes={nodes} view={{ x: box.x - pad, y: box.y - pad, width: box.width + pad * 2, height: box.height + pad * 2 }} />;
-}
+});

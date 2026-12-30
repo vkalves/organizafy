@@ -1,44 +1,65 @@
-import { memo, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { useStore, ViewportPortal } from '@xyflow/react';
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, GalleryHorizontal, Merge, MoreHorizontal, MoveLeft, MoveRight, Plus, Scan, Trash2 } from 'lucide-react';
+import { Copy, Merge, MoreHorizontal, MoveLeft, MoveRight, Plus, Scan, Trash2 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { isLinedUp, sceneTitle, type Box, type Scene } from './scenes';
+import { sceneTitle, wholeScene, type Frame } from './scenes';
 import { ScenePicture } from './SlidePreview';
-import { IconButton } from './SlideTools';
-import type { SlideNode } from './types';
+import type { SceneItem, SlideNode } from './types';
 
-const HIDDEN = 'organizafyd:slides:cenas-escondidas';
 type Actions = {
-  go: (index: number) => void; add: (after?: number) => void; reorder: (from: number, to: number) => void;
-  duplicate: (index: number) => void; join: (index: number) => void; remove: (index: number) => void;
-  tidy: () => void; seeAll: () => void; move: (by: 1 | -1) => void;
+  go: (index: number) => void; add: (after: number) => void; reorder: (from: number, to: number) => void;
+  duplicate: (index: number) => void; join: (index: number) => void; remove: (index: number) => void; seeAll: () => void;
 };
-type Props = { nodes: SlideNode[]; scenes: Scene[]; current: number; blankAt: number | null; overview: boolean; actions: Actions };
+/** `dropAt` is the scene that will get what is being dragged on the panel. */
+type Props = { scenes: SceneItem[]; contents: SlideNode[][]; current: number; overview: boolean; dropAt: number | null; actions: Actions };
 
-const same = (a: { nodes: SlideNode[]; box: Box }, b: { nodes: SlideNode[]; box: Box }) => a.nodes.length === b.nodes.length
-  && (['x', 'y', 'width', 'height'] as const).every(k => a.box[k] === b.box[k])
+const same = (a: { nodes: SlideNode[] }, b: { nodes: SlideNode[] }) => a.nodes.length === b.nodes.length
   && a.nodes.every((n, i) => { const o = b.nodes[i]; return n.id === o.id && n.data === o.data && n.position.x === o.position.x && n.position.y === o.position.y && n.width === o.width && n.height === o.height && n.zIndex === o.zIndex; });
 /** Drawn again only when something in the scene changes. */
 const Thumbnail = memo(ScenePicture, same);
 
+/** The options of a scene. The actions come in a reference, so that these are not drawn again while something moves. */
+const SceneMenu = memo(function SceneMenu({ index: i, last, open, setOpen, actions }: { index: number; last: boolean; open: boolean; setOpen: (scene: number | null) => void; actions: MutableRefObject<Actions> }) {
+  return <DropdownMenu modal={false} open={open} onOpenChange={next => setOpen(next ? i : null)}>
+    <DropdownMenuTrigger asChild><button type="button" className="scene-more" title="Opções da cena" aria-label={`Opções da cena ${i + 1}`}><MoreHorizontal /></button></DropdownMenuTrigger>
+    <DropdownMenuContent side="top" align="start" sideOffset={8} className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
+      <DropdownMenuItem onSelect={() => actions.current.duplicate(i)}><Copy />Duplicar cena</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => actions.current.add(i)}><Plus />Nova cena depois desta</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem disabled={!i} onSelect={() => actions.current.reorder(i, i - 1)}><MoveLeft />Mover para a esquerda</DropdownMenuItem>
+      <DropdownMenuItem disabled={last} onSelect={() => actions.current.reorder(i, i + 1)}><MoveRight />Mover para a direita</DropdownMenuItem>
+      <DropdownMenuItem disabled={last} onSelect={() => actions.current.join(i)}><Merge />Juntar com a próxima</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={() => actions.current.remove(i)}><Trash2 />Excluir cena</DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>;
+});
+
 /** The scenes in order, as the audience will see them: click to go to one, drag to change the order. */
-export function SceneStrip({ nodes, scenes, current, blankAt, overview, actions }: Props) {
-  const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(HIDDEN) === '1'; } catch { return false; } });
+export function SceneStrip({ scenes, contents, current, overview, dropAt, actions }: Props) {
   const [menu, setMenu] = useState<number | null>(null);
   const [drag, setDrag] = useState<{ from: number; to: number; by: number } | null>(null);
   const list = useRef<HTMLOListElement>(null);
   const press = useRef<{ from: number; x: number; y: number; scroll: number; id: number; timer: number; on: boolean; at: number } | null>(null);
   const dragged = useRef(false);
-  const toggle = () => setHidden(v => { try { localStorage.setItem(HIDDEN, v ? '0' : '1'); } catch { /* Only a preference. */ } return !v; });
+  const latest = useRef(actions); latest.current = actions;
 
-  const shown = blankAt ?? current;
   useEffect(() => {
-    const at = list.current, tile = at?.children[shown] as HTMLElement | undefined;
+    const at = list.current, tile = at?.children[current] as HTMLElement | undefined;
     if (!at || !tile || press.current?.on) return;
     const left = tile.offsetLeft, right = left + tile.offsetWidth, room = 40;
     const to = left - room < at.scrollLeft ? left - room : right + room > at.scrollLeft + at.clientWidth ? right + room - at.clientWidth : null;
     if (to !== null) at.scrollTo?.({ left: to, behavior: 'smooth' });
-  }, [shown, scenes.length, hidden, blankAt]);
+    // With the keyboard on the list, it goes along to the scene that is open.
+    if (at.contains(document.activeElement)) tile.querySelector<HTMLElement>('.scene-open')?.focus({ preventScroll: true });
+  }, [current, scenes.length]);
+  useEffect(() => {
+    const at = list.current;
+    // The wheel of the mouse only goes up and down, and the list goes to the side.
+    const wheel = (e: WheelEvent) => { if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || !at || at.scrollWidth <= at.clientWidth) return; e.preventDefault(); at.scrollLeft += e.deltaMode ? e.deltaY * 30 : e.deltaY; };
+    at?.addEventListener('wheel', wheel, { passive: false });
+    return () => at?.removeEventListener('wheel', wheel);
+  }, []);
 
   // --- Dragging a scene to another place. A finger has to hold it first, as sliding scrolls the list.
   const tiles = () => [...(list.current?.querySelectorAll<HTMLElement>('[data-scene]') ?? [])];
@@ -78,56 +99,37 @@ export function SceneStrip({ nodes, scenes, current, blankAt, overview, actions 
   }, [dragging]);
   useEffect(() => () => clearTimeout(press.current?.timer), []);
 
-  const byScene = scenes.map(s => nodes.filter(n => s.ids.has(n.id)));
-  const tile = (scene: Scene, i: number) => {
-    const own = drag?.from === i, aside = drag && !own ? (i > drag.from && i <= drag.to ? -1 : i < drag.from && i >= drag.to ? 1 : 0) : 0, title = sceneTitle(byScene[i]);
-    return <li key={[...scene.ids][0]} data-scene={i} className={`scene-tile ${i === current && blankAt === null ? 'is-current' : ''} ${own ? 'is-dragged' : ''}`} style={{ '--aside': aside, ...(own && { transform: `translateX(${drag.by}px)` }) } as CSSProperties}
-      onContextMenu={e => { e.preventDefault(); if (!press.current?.on) { end(false); setMenu(i); } }}>
-      <button type="button" className="scene-open" aria-label={`Cena ${i + 1}${title ? `: ${title}` : ''}`} title={title} aria-current={i === current && blankAt === null ? 'true' : undefined} onPointerDown={e => down(e, i)} onClick={() => { if (!dragged.current) actions.go(i); }}>
-        <Thumbnail nodes={byScene[i]} box={scene.box} />
-      </button>
-      <span className="scene-number" aria-hidden="true">{i + 1}</span>
-      <DropdownMenu modal={false} open={menu === i} onOpenChange={open => setMenu(open ? i : null)}>
-        <DropdownMenuTrigger asChild><button type="button" className="scene-more" title="Opções da cena" aria-label={`Opções da cena ${i + 1}`}><MoreHorizontal /></button></DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="start" sideOffset={8} className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
-          <DropdownMenuItem disabled={!i} onSelect={() => actions.reorder(i, i - 1)}><MoveLeft />Mover para a esquerda</DropdownMenuItem>
-          <DropdownMenuItem disabled={i === scenes.length - 1} onSelect={() => actions.reorder(i, i + 1)}><MoveRight />Mover para a direita</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => actions.add(i)}><Plus />Nova cena depois desta</DropdownMenuItem>
-          <DropdownMenuItem onSelect={() => actions.duplicate(i)}><Copy />Duplicar cena</DropdownMenuItem>
-          <DropdownMenuItem disabled={i === scenes.length - 1} onSelect={() => actions.join(i)}><Merge />Juntar com a próxima</DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onSelect={() => actions.remove(i)}><Trash2 />Excluir cena</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </li>;
-  };
-  const items = scenes.map(tile);
-  if (blankAt !== null) items.splice(blankAt, 0, <li key="blank" className="scene-tile is-current is-blank"><span className="scene-open">{scenes.length ? 'Cena nova' : 'Cena 1'}</span></li>);
-  const where = overview || current < 0 ? (!scenes.length ? 'Nenhuma cena' : blankAt !== null ? 'Cena nova' : `${scenes.length} ${scenes.length === 1 ? 'cena' : 'cenas'}`) : `${current + 1} / ${scenes.length}`;
   return <section className="scene-strip" aria-label="Cenas">
-    <div className="scene-bar" role="toolbar" aria-label="Controles das cenas">
-      <IconButton label="Cena anterior" disabled={!scenes.length || current === 0 && !overview} onClick={() => actions.move(-1)}><ChevronLeft /></IconButton>
-      <span className="slides-scene-count" aria-live="polite">{where}</span>
-      <IconButton label="Próxima cena" disabled={current === scenes.length - 1 && !overview} onClick={() => actions.move(1)}><ChevronRight /></IconButton>
-      <button type="button" className="slides-textbutton" title="Nova cena depois da atual (N)" aria-label="Nova cena" disabled={!scenes.length} onClick={() => actions.add()}><Plus /><span>Nova cena</span></button>
-      <span className="scene-space" />
-      {blankAt === null && !isLinedUp(scenes) && <button type="button" className="slides-textbutton is-hint" title="Colocar todas as cenas na mesma linha, com a mesma distância" aria-label="Arrumar em linha" onClick={actions.tidy}><GalleryHorizontal /><span>Arrumar em linha</span></button>}
-      <button type="button" className="slides-textbutton" title="Ver tudo (0)" aria-label="Ver tudo" disabled={!scenes.length} aria-pressed={overview} onClick={actions.seeAll}><Scan /><span>Ver tudo</span></button>
-      <IconButton label={hidden ? 'Mostrar miniaturas' : 'Esconder miniaturas'} onClick={toggle}>{hidden ? <ChevronUp /> : <ChevronDown />}</IconButton>
-    </div>
-    {!hidden && <ol ref={list} className={`scene-list ${drag ? 'is-dragging' : ''}`} aria-label="Lista de cenas" onPointerMove={moving} onPointerUp={() => end(true)} onPointerCancel={() => end(false)}>
-      {items}
-      {scenes.length > 0 && <li className="scene-tile is-add"><button type="button" className="scene-open" title="Cena nova no fim" aria-label="Adicionar cena no fim" onClick={() => actions.add(scenes.length - 1)}><Plus /></button></li>}
-    </ol>}
+    <button type="button" className="scene-button" title="Nova cena depois desta (N)" aria-label="Nova cena" onClick={() => actions.add(current)}><Plus /><span>Nova cena</span></button>
+    <ol ref={list} className={`scene-list ${drag ? 'is-dragging' : ''}`} aria-label="Lista de cenas" onPointerMove={moving} onPointerUp={() => end(true)} onPointerCancel={() => end(false)}>
+      {scenes.map(({ id }, i) => {
+        const own = drag?.from === i, aside = drag && !own ? (i > drag.from && i <= drag.to ? -1 : i < drag.from && i >= drag.to ? 1 : 0) : 0, title = sceneTitle(contents[i]), last = i === scenes.length - 1;
+        return <li key={id} data-scene={i} className={`scene-tile ${i === current ? 'is-current' : ''} ${own ? 'is-dragged' : ''} ${dropAt === i ? 'is-target' : ''}`} style={{ '--aside': aside, ...(own && { transform: `translateX(${drag.by}px)` }) } as CSSProperties}
+          onContextMenu={e => { e.preventDefault(); if (!press.current?.on) { end(false); setMenu(i); } }}>
+          <button type="button" className="scene-open" aria-label={`Cena ${i + 1}: ${title}`} title={title} aria-current={i === current ? 'true' : undefined} onPointerDown={e => down(e, i)} onClick={() => { if (!dragged.current) actions.go(i); }}>
+            {contents[i].length ? <Thumbnail nodes={contents[i]} /> : 'Vazia'}
+          </button>
+          <span className="scene-number" aria-hidden="true">{i + 1}</span>
+          <SceneMenu index={i} last={last} open={menu === i} setOpen={setMenu} actions={latest} />
+        </li>;
+      })}
+    </ol>
+    <button type="button" className="scene-button" title="Ver todas as cenas (0)" aria-label="Ver tudo" aria-pressed={overview} disabled={scenes.length < 2} onClick={actions.seeAll}><Scan /><span>Ver tudo</span></button>
   </section>;
 }
 
-/** The outline and the number of each scene on the panel, when many are in sight. */
-export function SceneFrames({ scenes, current, onOpen }: { scenes: Scene[]; current: number; onOpen?: (index: number) => void }) {
-  const zoom = useStore(s => s.transform[2]), pad = Math.min(16 / zoom, 380);
-  return <ViewportPortal>{scenes.map(({ ids, box }, i) => {
-    const style = { left: box.x - pad, top: box.y - pad, width: box.width + pad * 2, height: box.height + pad * 2, borderWidth: 1 / zoom, borderRadius: 10 / zoom, '--unit': `${1 / zoom}px` } as CSSProperties, className = `scene-frame ${i === current ? 'is-current' : ''}`;
-    return onOpen ? <button key={[...ids][0]} type="button" className={className} style={style} aria-label={`Abrir cena ${i + 1}`} onClick={() => onOpen(i)}><span>{i + 1}</span></button> : <div key={[...ids][0]} aria-hidden="true" className={className} style={style}><span>{i + 1}</span></div>;
-  })}</ViewportPortal>;
+/** The screen of each scene on the panel. From far away, clicking on one opens it. */
+export function Frames({ frames, contents, current, background, overview, covered, onOpen }: { frames: Frame[]; contents: SlideNode[][]; current: number; background: string; overview: boolean; covered: number; onOpen: (index: number) => void }) {
+  const zoom = useStore(s => s.transform[2]), width = useStore(s => s.width), height = useStore(s => s.height);
+  const whole = width && height ? wholeScene(frames[current], { width, height }, covered).zoom : zoom, far = overview || zoom < whole * .5, several = frames.length > 1 && (far || zoom < whole * .8);
+  return <ViewportPortal><div style={{ '--unit': `${1 / zoom}px` } as CSSProperties}>{frames.map(({ id, x, y, width: w, height: h }, i) => {
+    const style = { left: x, top: y, width: w, height: h }, marked = several && i === current ? 'is-current' : '';
+    return <div key={id}>
+      <div className={`scene-frame ${marked} ${several || i === current ? '' : 'is-away'}`} style={{ ...style, background }}>
+        {several && <span>{i + 1}</span>}
+        {i === current && !far && !contents[i].length && <p><strong>Cena vazia</strong>Escreva, cole uma imagem ou arraste um arquivo para cá.</p>}
+      </div>
+      {far && <button type="button" className={`scene-cover ${marked}`} style={style} aria-label={`Abrir cena ${i + 1}`} onClick={() => onOpen(i)} />}
+    </div>;
+  })}</div></ViewportPortal>;
 }

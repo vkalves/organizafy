@@ -4,6 +4,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { BrandIcon, type MindIconName } from '../mindmap/BrandIcons';
 import { EMOJIS, emojiUrl } from './emojis';
 import { isPlainLogo, LOGOS, logoUrl } from './logos';
+import type { Arrangement } from './layout';
 import type { SlideItem, SlideNode } from './types';
 
 export function IconButton({ label, children, onClick, active, disabled }: { label: string; children: ReactNode; onClick: () => void; active?: boolean; disabled?: boolean }) {
@@ -51,7 +52,7 @@ export function LogoPicker({ icon, onPick }: { icon: ReactNode; onPick: (id: str
 
 type Actions = {
   patch: (data: Partial<SlideItem>) => void; setTextSize: (value: number, record?: boolean) => void; checkpoint: () => void;
-  caption: () => void; arrange: (mode: 'row' | 'column' | 'grid' | 'separate') => void; layer: (to: 'front' | 'back') => void; duplicate: () => void; remove: () => void;
+  caption: () => void; arrange: (mode: Arrangement | 'separate') => void; layer: (to: 'front' | 'back') => void; duplicate: () => void; remove: () => void;
 };
 /** Only what makes sense for the current selection. */
 export function SelectionBar({ selection, patch, setTextSize, checkpoint, caption, arrange, layer, duplicate, remove }: { selection: SlideNode[] } & Actions) {
@@ -66,8 +67,9 @@ export function SelectionBar({ selection, patch, setTextSize, checkpoint, captio
         <IconButton label="Aumentar texto" disabled={data.fontSize >= MAX_FONT} onClick={() => setTextSize(data.fontSize + 4)}><Plus /></IconButton>
         <span className="slide-font-value" aria-label="Tamanho atual do texto">{Math.round(data.fontSize)}</span>
       </div>
-      <IconButton label="Negrito" active={!!data.bold} onClick={() => patch({ bold: !data.bold })}><Bold /></IconButton>
-      {(['left', 'center', 'right'] as const).map((align, i) => <IconButton key={align} label={['Alinhar à esquerda', 'Centralizar texto', 'Alinhar à direita'][i]} active={(data.align || 'left') === align} onClick={() => patch({ align })}>{[<AlignLeft key="l" />, <AlignCenter key="c" />, <AlignRight key="r" />][i]}</IconButton>)}
+      {/* With many texts, how each one is written makes less sense, and leaves room for how to arrange them. */}
+      {selection.length === 1 && <IconButton label="Negrito" active={!!data.bold} onClick={() => patch({ bold: !data.bold })}><Bold /></IconButton>}
+      {selection.length === 1 && (['left', 'center', 'right'] as const).map((align, i) => <IconButton key={align} label={['Alinhar à esquerda', 'Centralizar texto', 'Alinhar à direita'][i]} active={(data.align || 'left') === align} onClick={() => patch({ align })}>{[<AlignLeft key="l" />, <AlignCenter key="c" />, <AlignRight key="r" />][i]}</IconButton>)}
     </>}
     {selection.every(n => ['text', 'drawing'].includes(n.data.kind) || (n.data.kind === 'logo' && isPlainLogo(n.data.icon))) && <Colors value={data.color} onChange={color => patch({ color })} />}
     {text && !data.tight && <button type="button" className="slides-textbutton" onClick={() => patch({ background: data.background === 'transparent' ? '#18181b' : 'transparent' })}>{data.background === 'transparent' ? 'Com fundo' : 'Sem fundo'}</button>}
