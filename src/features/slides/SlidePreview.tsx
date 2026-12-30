@@ -1,13 +1,13 @@
 import { Video } from 'lucide-react';
 import { StaticContent } from './SlideContent';
-import { boundsOf, boxOf, findScenes } from './scenes';
+import { boundsOf, boxOf, findGroups } from './groups';
 import { textStyle } from './text';
 import type { SlideNode } from './types';
 
-// A lightweight preview: never mount players or a second editable canvas. A long line of scenes
-// would be unreadable in a card, so only the first one is shown.
+// A lightweight preview: never mount players or a second editable canvas. A long line of things
+// would be unreadable in a card, so only the beginning is shown.
 export function SlidePreview({ nodes: all }: { nodes: SlideNode[] }) {
-  const [first] = findScenes(all);
+  const [first] = findGroups(all);
   if (!first) return <span className="text-xs text-muted-foreground">Tela em branco</span>;
   const nodes = all.filter(node => first.ids.has(node.id));
   const box = boundsOf(nodes.map(boxOf))!;

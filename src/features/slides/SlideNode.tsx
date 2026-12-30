@@ -1,24 +1,26 @@
-import { useContext, useRef } from 'react';
-import { NodeResizeControl, NodeResizer, ResizeControlVariant, type NodeProps } from '@xyflow/react';
+import { memo, useContext, useRef } from 'react';
+import { NodeResizeControl, NodeResizer, ResizeControlVariant, useStore, type NodeProps } from '@xyflow/react';
 import { SlideContext } from './context';
 import { StaticContent } from './SlideContent';
 import { textStyle } from './text';
 import { VideoSlide } from './VideoSlide';
 import type { SlideNode as SlideNodeType } from './types';
 
-export function SlideNode({ id, data, selected, width }: NodeProps<SlideNodeType>) {
+export const SlideNode = memo(function SlideNode({ id, data, selected, width, height }: NodeProps<SlideNodeType>) {
   const ctx = useContext(SlideContext);
   const start = useRef({ width: 1, fontSize: 1 });
   const text = data.kind === 'text';
   const frameless = !text && data.kind !== 'video' && data.kind !== 'logo' || !data.background || data.background === 'transparent';
   const adjustable = selected && !ctx.presenting && ctx.editing !== id;
+  // Around something small, the handles would leave no place to grab it.
+  const handle = useStore(s => adjustable && Math.min(width ?? 0, height ?? 0) * s.transform[2] < 40) ? 'is-out' : '';
   const className = `slide-text ${data.tight ? 'is-tight' : ''}`;
   return <>
     <NodeResizer isVisible={adjustable} minWidth={12} minHeight={12} keepAspectRatio
       onResizeStart={() => { ctx.checkpoint(); start.current = { width: width || 1, fontSize: data.fontSize }; }}
       onResize={(_, size) => { if (text) ctx.scaleText(id, size.width / start.current.width, start.current.fontSize); }}
-      lineClassName="slide-frame" handleClassName="slide-corner" />
-    {text && adjustable && <NodeResizeControl position="right" variant={ResizeControlVariant.Handle} className="slide-side" minWidth={60} onResizeStart={ctx.checkpoint} onResize={(_, size) => ctx.widenText(id, size.width)} />}
+      lineClassName="slide-frame" handleClassName={`slide-corner ${handle}`} />
+    {text && adjustable && <NodeResizeControl position="right" variant={ResizeControlVariant.Handle} className={`slide-side ${handle}`} minWidth={60} onResizeStart={ctx.checkpoint} onResize={(_, size) => ctx.widenText(id, size.width)} />}
     <div className={`slide-item ${frameless ? 'slide-frameless' : ''} ${data.kind === 'drawing' ? 'slide-drawing' : ''} ${text && !data.tight ? 'is-note' : ''}`} style={{ background: data.kind === 'shape' ? undefined : data.background, color: data.color }} onDoubleClick={e => { if (text && !ctx.presenting) { e.stopPropagation(); ctx.checkpoint(); ctx.edit(id); } }}>
       {text && (ctx.editing === id && !ctx.presenting ?
         <textarea autoFocus aria-label="Texto do slide" rows={1} className={`nodrag nowheel ${className}`} value={data.text || ''} style={textStyle(data)} onFocus={e => e.target.select()} onChange={e => ctx.patch(id, e.target.value)} onBlur={() => ctx.edit(null)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') ctx.edit(null); }} /> :
@@ -28,4 +30,4 @@ export function SlideNode({ id, data, selected, width }: NodeProps<SlideNodeType
       <StaticContent data={data} />
     </div>
   </>;
-}
+});

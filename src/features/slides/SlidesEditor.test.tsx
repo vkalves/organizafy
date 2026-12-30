@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SlidesEditor } from './SlidesEditor';
-import { emptySlides } from './types';
+import { emptySlides, type SlideNode } from './types';
 
 beforeAll(() => {
   vi.stubGlobal('ResizeObserver', class { callback: ResizeObserverCallback; constructor(callback: ResizeObserverCallback) { this.callback = callback; } observe(target: Element) { queueMicrotask(() => this.callback([{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry], this as unknown as ResizeObserver)); } unobserve() {} disconnect() {} });
@@ -14,10 +14,11 @@ beforeAll(() => {
 beforeEach(() => localStorage.clear());
 afterEach(() => cleanup());
 const row = () => ({ id: 'board-test', title: 'Apresentação', data: emptySlides(), updated_at: '2026-10-01T00:00:00Z' });
-function setup(onSave = vi.fn().mockResolvedValue(true)) {
+const text = (id: string, x: number, y = 0): SlideNode => ({ id, type: 'slide', position: { x, y }, width: 400, height: 200, style: { width: 400, height: 200 }, data: { kind: 'text', text: id, color: '#ffffff', background: 'transparent', fontSize: 88, tight: true } });
+function setup(onSave = vi.fn().mockResolvedValue(true), nodes: SlideNode[] = []) {
   const onBack = vi.fn();
   const onUpload = vi.fn().mockResolvedValue({ src: 'https://example.com/a.mp4', storagePath: 'tester/slides/a.mp4' });
-  const view = render(<SlidesEditor row={row()} userId="tester" onSave={onSave} onBack={onBack} onUpload={onUpload} />);
+  const view = render(<SlidesEditor row={{ ...row(), data: { ...emptySlides(), nodes } }} userId="tester" onSave={onSave} onBack={onBack} onUpload={onUpload} />);
   return { onSave, onBack, onUpload, ...view };
 }
 
@@ -236,45 +237,80 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(emoji.data).toMatchObject({ kind: 'emoji', emoji: '1f381' });
     expect(emoji.position.x).toBe(text.position.x + text.width + 160);
     expect(emoji.position.y + emoji.height / 2).toBe(text.position.y + text.height / 2);
-    expect(screen.getByText('1 / 1')).toBeVisible();
   });
-  it('creates, duplicates, moves and deletes scenes, and undoes each step', async () => {
-    const { onSave } = setup();
-    await write('Um');
-    fireEvent.click(screen.getByRole('button', { name: 'Nova cena' }));
-    expect(screen.getAllByText('Cena nova')[0]).toBeVisible();
+  it('is only a free panel: there is nothing to create, choose or name besides what is in it', async () => {
+    setup(undefined, [text('Um', 0), text('Dois', 3000)]);
+    await screen.findByText('Dois');
+    expect([...document.querySelectorAll('.react-flow__panel:not(.react-flow__attribution)')]).toEqual([]);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Mais opções' }), { key: 'Enter' });
+    expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual(['Imagem ou vídeo por link', 'Selecionar tudo', 'Como usar']);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Como usar' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('O painel é livre');
+    expect(document.body.innerHTML).not.toMatch(/\bcenas?\b|scene/i);
+  });
+  it('shows everything and goes back to where one was, without changing anything', async () => {
+    const { onSave } = setup(undefined, [text('Um', 0), text('Dois', 9000)]);
+    const button = screen.getByRole('button', { name: 'Ver tudo' });
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(button);
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.keyDown(window, { key: '0' });
+    expect(button).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    expect(button).toHaveAttribute('aria-pressed', 'false');
+    expect(onSave).not.toHaveBeenCalled();
+  });
+  it('leaves everything where it is when something is added and there is room', async () => {
+    const { onSave } = setup(undefined, [text('Um', 0), text('Dois', 9000)]);
+    await write('Novo');
+    const [one, two, added] = await savedNodes(onSave, 3);
+    expect([one.position, two.position]).toEqual([{ x: 0, y: 0 }, { x: 9000, y: 0 }]);
+    expect(added.position).toEqual({ x: 560, y: 50 });
+  });
+  it('separates what is selected, to show one thing at a time', async () => {
+    const { onSave } = setup(undefined, [text('Um', 0), text('Dois', 560)]);
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true });
+    fireEvent.click(await screen.findByRole('button', { name: 'Separar para mostrar um de cada vez' }));
+    expect((await savedNodes(onSave, 2)).map(n => n.position.x)).toEqual([0, 1600]);
+    fireEvent.click(screen.getByRole('button', { name: 'Apresentar' }));
+    expect(screen.getByText('1 / 2')).toBeInTheDocument();
+  });
+  it('does not keep a text that was left empty', async () => {
+    const { onSave } = setup(undefined, [text('Um', 0)]);
+    await write('  ');
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(1));
+    fireEvent.change(screen.getByLabelText('Título da apresentação'), { target: { value: 'Outro' } });
+    expect((await savedNodes(onSave, 1))[0].data.text).toBe('Um');
+  });
+  it('does not waste an undo on a step where nothing changed', async () => {
+    const { onSave } = setup(undefined, [text('Um', 0)]);
     await write('Dois');
-    expect(screen.getByText('2 / 2')).toBeVisible();
-    const option = (name: string) => { fireEvent.keyDown(screen.getByRole('button', { name: 'Opções da cena' }), { key: 'Enter' }); fireEvent.click(screen.getByRole('menuitem', { name })); };
-    const texts = async (count: number) => [...await savedNodes(onSave, count)].sort((a, b) => a.position.x - b.position.x).map(n => n.data.text);
-    option('Mover cena para a esquerda');
-    expect(await texts(2)).toEqual(['Dois', 'Um']);
-    option('Duplicar cena');
-    expect(await texts(3)).toEqual(['Dois', 'Dois', 'Um']);
-    option('Excluir cena');
-    expect(await texts(2)).toEqual(['Dois', 'Um']);
+    fireEvent.keyDown(window, { key: 'Enter' });
+    fireEvent.blur(await screen.findByLabelText('Texto do slide'));
     fireEvent.click(screen.getByRole('button', { name: 'Desfazer' }));
-    expect(await texts(3)).toEqual(['Dois', 'Dois', 'Um']);
+    fireEvent.change(screen.getByLabelText('Título da apresentação'), { target: { value: 'Outro' } });
+    expect((await savedNodes(onSave, 1))[0].data.text).toBe('Um');
+    fireEvent.keyDown(window, { key: 'y', ctrlKey: true });
+    expect((await savedNodes(onSave, 2))[1].data.text).toBe('Dois');
   });
-  it('gives back the space of a new scene that stayed empty', async () => {
-    const { onSave } = setup();
-    await write('Um');
-    fireEvent.click(screen.getByRole('button', { name: 'Nova cena' }));
-    await write('Dois');
-    const before = (await savedNodes(onSave, 2)).map(n => n.position);
-    fireEvent.click(screen.getByRole('button', { name: 'Cena anterior' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Nova cena' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Cena anterior' }));
-    await write('Junto');
-    const after = await savedNodes(onSave, 3);
-    expect(after[0].position).toEqual(before[0]);
-    expect(after.map(n => n.data.text)).toEqual(['Um', 'Dois', 'Junto']);
-    expect(after[2].position.x).toBe(before[0].x + 620 + 160);
+  it('sends files added while another one is on its way, and does not interrupt who is writing', async () => {
+    const { onSave, onUpload } = setup();
+    const waiting: (() => void)[] = [], file = (name: string) => new File(['x'], name, { type: 'image/png' });
+    onUpload.mockImplementation((f: File) => new Promise(resolve => { waiting.push(() => resolve({ src: `https://example.com/${f.name}`, storagePath: `tester/slides/${f.name}` })); }));
+    const input = document.querySelector('input[accept^="image/"]')!;
+    fireEvent.change(input, { target: { files: [file('a.png'), file('b.png')] } });
+    fireEvent.change(input, { target: { files: [file('c.png')] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Texto' }));
+    const writing = await screen.findByLabelText('Texto do slide');
+    for (let i = 0; i < 3; i++) { await waitFor(() => expect(waiting).toHaveLength(i + 1)); await act(async () => waiting[i]()); }
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(4));
+    expect(screen.getByLabelText('Texto do slide')).toBe(writing);
+    fireEvent.blur(writing);
+    expect((await savedNodes(onSave, 4)).slice(1).map(n => n.data.name)).toEqual(['a.png', 'b.png', 'c.png']);
   });
-  it('presents scene by scene with the keyboard and clicks, with nothing else on screen, then goes back to editing', async () => {
-    const { onSave } = setup();
-    await write('Um');
-    for (const text of ['Dois', 'Três']) { fireEvent.click(screen.getByRole('button', { name: 'Nova cena' })); await write(text); }
+  it('presents one thing after the other with the keyboard and clicks, with nothing else on screen, then goes back to editing', async () => {
+    const { onSave } = setup(undefined, [text('Um', 0), text('Dois', 3000), text('junto', 3500), text('Três', 6000)]);
     const canvas = screen.getByTestId('slides-editor'), pane = document.querySelector('.react-flow__pane')!;
     fireEvent.click(screen.getByRole('button', { name: 'Apresentar' }));
     expect(canvas).toHaveClass('is-presenting', 'is-fullscreen');
@@ -294,7 +330,7 @@ describe('SlidesEditor interaction and persistence', () => {
     fireEvent.keyDown(window, { key: 'ArrowLeft' });
     expect(screen.getByText('2 / 3')).toBeVisible();
     fireEvent.keyDown(window, { key: '0' });
-    expect(screen.getByText('3 cenas')).toBeVisible();
+    expect(screen.getByText('Tudo')).toHaveClass('sr-only');
     fireEvent.keyDown(window, { key: 'Home' });
     expect(screen.getByText('1 / 3')).toBeVisible();
     fireEvent.keyDown(window, { key: 'Delete' });
@@ -302,7 +338,8 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(screen.getByTestId('slides-editor')).toBe(canvas);
     expect(canvas).not.toHaveClass('is-presenting');
     expect(document.body).not.toHaveClass('slides-presenting');
-    expect(await savedNodes(onSave, 3)).toHaveLength(3);
+    fireEvent.change(screen.getByLabelText('Título da apresentação'), { target: { value: 'Outro' } });
+    expect(await savedNodes(onSave, 4)).toHaveLength(4);
   });
   it('zooms the slide with the keyboard while presenting, instead of the whole page', async () => {
     setup(); await write('Um');
