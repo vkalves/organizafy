@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ReactFlow, ReactFlowProvider, Background, Panel, ViewportPortal, applyNodeChanges, useKeyPress, useReactFlow, useStore, type CoordinateExtent, type NodeChange, type Viewport } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
@@ -40,6 +40,11 @@ const covered = (stage: Stage) => stage.width < 1200 ? 52 : 0;
 /** The scenes that are presented. The empty ones are left out. */
 const slidesOf = (board: Board) => contentsOf(board).flatMap((items, scene) => { const box = boundsOf(items.map(boxOf)); return box ? [{ scene, box, ids: new Set(items.map(n => n.id)) }] : []; });
 const onlySelect = (items: SlideNodeType[], ids: Set<string>) => items.map(n => !!n.selected === ids.has(n.id) ? n : { ...n, selected: ids.has(n.id) });
+/** Always the same function, doing what the last one given would do, so that nothing is drawn again because of it. */
+function useStable<A extends unknown[]>(fn: (...args: A) => void) {
+  const last = useRef(fn); last.current = fn;
+  return useCallback((...args: A) => last.current(...args), []);
+}
 const copies = (items: SlideNodeType[]) => cleanNodes(items).map(n => ({ ...n, id: crypto.randomUUID() }));
 
 function Canvas({ row, userId, onBack, onSave, onUpload }: Props) {
@@ -446,10 +451,11 @@ function Canvas({ row, userId, onBack, onSave, onUpload }: Props) {
     document.addEventListener('fullscreenchange', screenChange); window.addEventListener('pointermove', awake);
     return () => { clearTimeout(timer); setIdle(false); document.body.classList.remove('slides-presenting'); document.removeEventListener('fullscreenchange', screenChange); window.removeEventListener('pointermove', awake); };
   }, [presenting]);
-  const here = useMemo(() => presenting ? slides[step]?.ids : new Set(contents[index].map(n => n.id)), [presenting, slides, step, contents, index]), hereRef = useRef(here); hereRef.current = here;
+  // The same set while the elements are the same, even if they move.
+  const hereIds = (presenting ? [...slides[step]?.ids ?? []] : contents[index].map(n => n.id)).join('\n'), here = useMemo(() => new Set(hereIds.split('\n')), [hereIds]), hereRef = useRef(here); hereRef.current = here;
   useEffect(() => {
     // Only a change of scene stops a video, not an edit.
-    stage.current?.querySelectorAll('video').forEach(video => { if (!hereRef.current?.has(video.closest('.react-flow__node')?.getAttribute('data-id') ?? '')) video.pause(); });
+    stage.current?.querySelectorAll('video').forEach(video => { if (!hereRef.current.has(video.closest('.react-flow__node')?.getAttribute('data-id') ?? '')) video.pause(); });
   }, [presenting, step, current]);
   // Keep the same thing in sight when the space available changes.
   const resized = useRef((_size: Stage, _old: Stage) => {});
@@ -656,6 +662,24 @@ function Canvas({ row, userId, onBack, onSave, onUpload }: Props) {
   const farthest = width && height ? Math.min(cameraFor(boundsOf(frames)!, { width, height }).zoom * .8, wholeScene(frames[index], { width, height }).zoom * .4) : .005;
   const extent = useMemo((): CoordinateExtent => { const { x, y, width: w, height: h } = boundsOf(frames)!; return [[x - 2400, y - 2400], [x + w + 2400, y + h + 2400]]; }, [frames]);
   const background = initial.data.background || '#000000';
+  const clickNode = useStable((e: ReactMouseEvent, n: SlideNodeType) => {
+    if (presenting) { if (n.data.kind !== 'video') clickScene(e, n.id); else resume(); return; }
+    if (drawing) return;
+    choose(frames[sceneAt(frames, centerOf(boxOf(n)).x)].id);
+    // Clicking on something is to work on it, even with the hand.
+    if (tool === 'hand') { setTool('select'); setItems(items => onlySelect(items, new Set([n.id]))); }
+    // A plain click picks one element out of a group.
+    else if (!e.shiftKey && !e.ctrlKey && !e.metaKey && selection.length > 1) setItems(items => onlySelect(items, new Set([n.id])));
+  });
+  // What the elements need. They are drawn again only when they change, and not every time something else moves.
+  const forNodes = {
+    mediaSize: useStable(mediaSize), checkpoint: useStable(checkpoint), edit: useStable(edit), patch: useStable(write),
+    scaleText: useStable((id: string, scale: number, fontSize: number) => setItems(items => items.map(n => n.id === id ? { ...n, data: { ...n.data, fontSize: Math.max(12, Math.min(MAX_FONT, Math.round(fontSize * scale * 10) / 10)) } } : n))),
+    // After the panel has applied the new width, which would bring back the old height.
+    widenText: useStable((id: string, width: number) => queueMicrotask(() => setItems(items => items.map(n => { if (n.id !== id) return n; const data = { ...n.data, autoWidth: false }, height = n.data.tight ? measureText(data, width)?.height : undefined; return { ...n, data, ...(height && { height, style: { ...n.style, height } }) }; })))),
+  };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const context = useMemo(() => ({ ...forNodes, presenting, editing, shown }), [presenting, editing, shown]);
 
   const editor = <div className={`slides-editor ${fullscreen ? 'is-fullscreen' : ''} ${presenting ? 'is-presenting' : ''} ${presenting && idle && !drawing ? 'is-idle' : ''}`} data-testid="slides-editor"
     onDragOver={e => { if (!presenting) e.preventDefault(); }}
@@ -723,15 +747,7 @@ function Canvas({ row, userId, onBack, onSave, onUpload }: Props) {
           if (presenting) return clickScene(e);
           const { x } = point(e), on = frames.find(f => x >= f.x && x <= f.x + f.width); if (on) choose(on.id);
         }}
-        onNodeClick={(e, n) => {
-          if (presenting) { if (n.data.kind !== 'video') clickScene(e, n.id); else resume(); return; }
-          if (drawing) return;
-          choose(frames[sceneAt(frames, centerOf(boxOf(n)).x)].id);
-          // Clicking on something is to work on it, even with the hand.
-          if (tool === 'hand') { setTool('select'); setItems(items => onlySelect(items, new Set([n.id]))); }
-          // A plain click picks one element out of a group.
-          else if (!e.shiftKey && !e.ctrlKey && !e.metaKey && selection.length > 1) setItems(items => onlySelect(items, new Set([n.id])));
-        }}
+        onNodeClick={clickNode}
         style={{ backgroundColor: presenting ? background : AROUND }} aria-label="Painel livre de slides">
         {!presenting && <Frames frames={frames} contents={contents} current={index} background={background} overview={overview} covered={covered({ width, height })} onOpen={go} />}
         {initial.data.showGrid === true && !presenting && <Background color="hsl(0 0% 15%)" gap={26} size={1} />}
@@ -772,13 +788,7 @@ function Canvas({ row, userId, onBack, onSave, onUpload }: Props) {
     </ul></DialogContent></Dialog>
   </div>;
   void historyVersion;
-  return <SlideContext.Provider value={{
-    mediaSize, presenting, editing, checkpoint, edit, shown,
-    patch: write,
-    scaleText: (id, scale, fontSize) => setItems(items => items.map(n => n.id === id ? { ...n, data: { ...n.data, fontSize: Math.max(12, Math.min(MAX_FONT, Math.round(fontSize * scale * 10) / 10)) } } : n)),
-    // After the panel has applied the new width, which would bring back the old height.
-    widenText: (id, width) => queueMicrotask(() => setItems(items => items.map(n => { if (n.id !== id) return n; const data = { ...n.data, autoWidth: false }, height = n.data.tight ? measureText(data, width)?.height : undefined; return { ...n, data, ...(height && { height, style: { ...n.style, height } }) }; }))),
-  }}><div ref={placeholder} />{createPortal(editor, portalHost)}</SlideContext.Provider>;
+  return <SlideContext.Provider value={context}><div ref={placeholder} />{createPortal(editor, portalHost)}</SlideContext.Provider>;
 }
 // Keep one portal host stable so entering presentation never remounts the canvas or interrupts videos.
 

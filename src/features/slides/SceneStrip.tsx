@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { useStore, ViewportPortal } from '@xyflow/react';
 import { Copy, Merge, MoreHorizontal, MoveLeft, MoveRight, Plus, Scan, Trash2 } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -18,6 +18,23 @@ const same = (a: { nodes: SlideNode[] }, b: { nodes: SlideNode[] }) => a.nodes.l
 /** Drawn again only when something in the scene changes. */
 const Thumbnail = memo(ScenePicture, same);
 
+/** The options of a scene. The actions come in a reference, so that these are not drawn again while something moves. */
+const SceneMenu = memo(function SceneMenu({ index: i, last, open, setOpen, actions }: { index: number; last: boolean; open: boolean; setOpen: (scene: number | null) => void; actions: MutableRefObject<Actions> }) {
+  return <DropdownMenu modal={false} open={open} onOpenChange={next => setOpen(next ? i : null)}>
+    <DropdownMenuTrigger asChild><button type="button" className="scene-more" title="Opções da cena" aria-label={`Opções da cena ${i + 1}`}><MoreHorizontal /></button></DropdownMenuTrigger>
+    <DropdownMenuContent side="top" align="start" sideOffset={8} className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
+      <DropdownMenuItem onSelect={() => actions.current.duplicate(i)}><Copy />Duplicar cena</DropdownMenuItem>
+      <DropdownMenuItem onSelect={() => actions.current.add(i)}><Plus />Nova cena depois desta</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem disabled={!i} onSelect={() => actions.current.reorder(i, i - 1)}><MoveLeft />Mover para a esquerda</DropdownMenuItem>
+      <DropdownMenuItem disabled={last} onSelect={() => actions.current.reorder(i, i + 1)}><MoveRight />Mover para a direita</DropdownMenuItem>
+      <DropdownMenuItem disabled={last} onSelect={() => actions.current.join(i)}><Merge />Juntar com a próxima</DropdownMenuItem>
+      <DropdownMenuSeparator />
+      <DropdownMenuItem onSelect={() => actions.current.remove(i)}><Trash2 />Excluir cena</DropdownMenuItem>
+    </DropdownMenuContent>
+  </DropdownMenu>;
+});
+
 /** The scenes in order, as the audience will see them: click to go to one, drag to change the order. */
 export function SceneStrip({ scenes, contents, current, overview, dropAt, actions }: Props) {
   const [menu, setMenu] = useState<number | null>(null);
@@ -25,6 +42,7 @@ export function SceneStrip({ scenes, contents, current, overview, dropAt, action
   const list = useRef<HTMLOListElement>(null);
   const press = useRef<{ from: number; x: number; y: number; scroll: number; id: number; timer: number; on: boolean; at: number } | null>(null);
   const dragged = useRef(false);
+  const latest = useRef(actions); latest.current = actions;
 
   useEffect(() => {
     const at = list.current, tile = at?.children[current] as HTMLElement | undefined;
@@ -92,19 +110,7 @@ export function SceneStrip({ scenes, contents, current, overview, dropAt, action
             {contents[i].length ? <Thumbnail nodes={contents[i]} /> : 'Vazia'}
           </button>
           <span className="scene-number" aria-hidden="true">{i + 1}</span>
-          <DropdownMenu modal={false} open={menu === i} onOpenChange={open => setMenu(open ? i : null)}>
-            <DropdownMenuTrigger asChild><button type="button" className="scene-more" title="Opções da cena" aria-label={`Opções da cena ${i + 1}`}><MoreHorizontal /></button></DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="start" sideOffset={8} className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
-              <DropdownMenuItem onSelect={() => actions.duplicate(i)}><Copy />Duplicar cena</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => actions.add(i)}><Plus />Nova cena depois desta</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem disabled={!i} onSelect={() => actions.reorder(i, i - 1)}><MoveLeft />Mover para a esquerda</DropdownMenuItem>
-              <DropdownMenuItem disabled={last} onSelect={() => actions.reorder(i, i + 1)}><MoveRight />Mover para a direita</DropdownMenuItem>
-              <DropdownMenuItem disabled={last} onSelect={() => actions.join(i)}><Merge />Juntar com a próxima</DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onSelect={() => actions.remove(i)}><Trash2 />Excluir cena</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <SceneMenu index={i} last={last} open={menu === i} setOpen={setMenu} actions={latest} />
         </li>;
       })}
     </ol>

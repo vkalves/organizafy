@@ -1,4 +1,4 @@
-import { useContext, useRef } from 'react';
+import { memo, useContext, useRef } from 'react';
 import { NodeResizeControl, NodeResizer, ResizeControlVariant, useStore, type NodeProps } from '@xyflow/react';
 import { SlideContext } from './context';
 import { StaticContent } from './SlideContent';
@@ -6,7 +6,7 @@ import { textStyle } from './text';
 import { VideoSlide } from './VideoSlide';
 import type { SlideNode as SlideNodeType } from './types';
 
-export function SlideNode({ id, data, selected, width, height }: NodeProps<SlideNodeType>) {
+export const SlideNode = memo(function SlideNode({ id, data, selected, width, height }: NodeProps<SlideNodeType>) {
   const ctx = useContext(SlideContext);
   const start = useRef({ width: 1, fontSize: 1 });
   const text = data.kind === 'text';
@@ -30,4 +30,4 @@ export function SlideNode({ id, data, selected, width, height }: NodeProps<Slide
       <StaticContent data={data} />
     </div>
   </>;
-}
+});
