@@ -8,7 +8,7 @@ export const textStyle = (data: SlideItem) => ({
 export function measureText(data: SlideItem, width?: number) {
   const probe = document.createElement('div');
   probe.className = `slide-text ${data.tight ? 'is-tight' : ''}`;
-  Object.assign(probe.style, { position: 'fixed', left: '-99999px', top: '0', height: 'auto', overflow: 'hidden', visibility: 'hidden', ...textStyle(data), fontSize: `${data.fontSize}px`, width: width ? `${width}px` : 'max-content', maxWidth: width ? 'none' : `${Math.max(1500, Math.min(1760, data.fontSize * 12))}px` });
+  Object.assign(probe.style, { position: 'fixed', left: '-99999px', top: '0', height: 'auto', overflow: 'hidden', visibility: 'hidden', ...textStyle(data), fontSize: `${data.fontSize}px`, width: width ? `${width}px` : 'max-content', maxWidth: width ? 'none' : `${Math.max(1500, data.fontSize * 12)}px` });
   // A trailing line break also takes a line.
   probe.textContent = `${data.text || ' '}${data.text?.endsWith('\n') ? ' ' : ''}`;
   document.body.append(probe);
