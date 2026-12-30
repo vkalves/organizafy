@@ -26,7 +26,22 @@ export function boundsOf(boxes: Box[]): Box | null {
 export const centerOf = (box: Box) => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
 const gap = (a: Box, b: Box) => Math.max(a.x - b.x - b.width, b.x - a.x - a.width, a.y - b.y - b.height, b.y - a.y - a.height);
 
-/** Scenes in reading order: left to right, then the row below. */
+/**
+ * Scenes from left to right, whatever their height. Only scenes placed one below the other make another
+ * row, and the distance between those tells how far apart the rows are.
+ */
+export function rowsOf(scenes: Scene[]): Scene[][] {
+  const middle = (s: Scene) => centerOf(s.box).y, byHeight = [...scenes].sort((a, b) => middle(a) - middle(b));
+  const stacked = (a: Box, b: Box) => Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > Math.min(a.width, b.width) / 2;
+  const between = Math.min(Infinity, ...byHeight.flatMap((a, i) => byHeight.slice(i + 1).filter(b => stacked(a.box, b.box)).map(b => middle(b) - middle(a))));
+  const rows: Scene[][] = [];
+  for (const scene of byHeight) {
+    const row = rows[rows.length - 1];
+    if (row && middle(scene) - middle(row[0]) < between * .6) row.push(scene); else rows.push([scene]);
+  }
+  return rows.map(row => row.sort((a, b) => centerOf(a.box).x - centerOf(b.box).x));
+}
+/** Scenes in the order they are presented: left to right, then the row below. */
 export function findScenes(nodes: SlideNode[]): Scene[] {
   const items = nodes.map(node => ({ id: node.id, box: boxOf(node) }));
   const left = new Set(items);
@@ -38,13 +53,7 @@ export function findScenes(nodes: SlideNode[]): Scene[] {
     for (let i = 0; i < group.length; i++) for (const other of left) if (gap(group[i].box, other.box) <= SAME_SCENE) { left.delete(other); group.push(other); }
     scenes.push({ ids: new Set(group.map(g => g.id)), box: boundsOf(group.map(g => g.box))! });
   }
-  const rows: Scene[][] = [];
-  for (const scene of scenes.sort((a, b) => a.box.y - b.box.y)) {
-    const { y } = centerOf(scene.box);
-    const row = rows.find(([lead]) => y >= lead.box.y && y <= lead.box.y + lead.box.height);
-    if (row) row.push(scene); else rows.push([scene]);
-  }
-  return rows.flatMap(row => row.sort((a, b) => a.box.x - b.box.x));
+  return rowsOf(scenes).flat();
 }
 
 /** After a scene grows, move the following ones so that they keep their distance. */
@@ -115,20 +124,56 @@ export function lineUp(nodes: SlideNode[], ids: Set<string>, axis: 'x' | 'y'): S
   }));
   return nodes.map(n => positions.has(n.id) ? { ...n, position: positions.get(n.id)! } : n);
 }
-/** Put all scenes on one line, in reading order, without touching what is inside them. */
-export function lineUpScenes(nodes: SlideNode[]): SlideNode[] {
-  const scenes = findScenes(nodes);
-  if (scenes.length < 2) return nodes;
-  const { y } = centerOf(scenes[0].box);
-  let x = scenes[0].box.x;
-  const moves = new Map<string, { x: number; y: number }>();
+/** Put all scenes on one line, in this order, at the usual distance, without touching what is inside them. */
+function inLine(nodes: SlideNode[], scenes: Scene[], start: Box): SlideNode[] {
+  const { y } = centerOf(start), moves = new Map<string, { x: number; y: number }>();
+  let { x } = start;
   for (const { ids, box } of scenes) {
     const move = { x: x - box.x, y: y - centerOf(box).y };
     ids.forEach(id => moves.set(id, move));
     x += box.width + SCENE_GAP;
   }
-  return nodes.map(n => { const m = moves.get(n.id)!; return m.x || m.y ? { ...n, position: { x: n.position.x + m.x, y: n.position.y + m.y } } : n; });
+  return nodes.map(n => { const m = moves.get(n.id); return m && (m.x || m.y) ? { ...n, position: { x: n.position.x + m.x, y: n.position.y + m.y } } : n; });
 }
+export function lineUpScenes(nodes: SlideNode[]): SlideNode[] {
+  const scenes = findScenes(nodes);
+  return scenes.length < 2 ? nodes : inLine(nodes, scenes, scenes[0].box);
+}
+/** Take a scene to another place in the order. Everything ends up on one line, so the order is what is seen. */
+export function reorderScenes(nodes: SlideNode[], from: number, to: number): SlideNode[] {
+  const scenes = findScenes(nodes), start = scenes[0]?.box, [moved] = scenes.splice(from, 1);
+  if (!moved || from === to || to < 0 || to > scenes.length) return nodes;
+  scenes.splice(to, 0, moved);
+  return inLine(nodes, scenes, start);
+}
+/** Whether the scenes are one after the other, without big jumps up, down or to the side. */
+export function isLinedUp(scenes: Scene[]): boolean {
+  return scenes.every(({ box }, i) => {
+    const old = scenes[i - 1]?.box;
+    return !old || Math.abs(centerOf(box).y - centerOf(scenes[0].box).y) <= 200 && box.x >= old.x + old.width && box.x - old.x - old.width <= SCENE_GAP * 2;
+  });
+}
+/** Bring the next scene close enough to become part of this one, and what comes after it along. */
+export function joinNext(nodes: SlideNode[], index: number): SlideNode[] {
+  const scenes = findScenes(nodes), scene = scenes[index], next = scenes[index + 1];
+  if (!scene || !next) return nodes;
+  const x = scene.box.x + scene.box.width + ELEMENT_GAP - next.box.x, y = centerOf(scene.box).y - centerOf(next.box).y;
+  const after = new Set(followers(scenes, next).flatMap(s => [...s.ids]));
+  return nodes.map(n => next.ids.has(n.id) ? { ...n, position: { x: n.position.x + x, y: n.position.y + y } } : after.has(n.id) && x < 0 ? { ...n, position: { ...n.position, x: n.position.x + x } } : n);
+}
+/** Delete a scene and close the space it leaves. */
+export function withoutScene(nodes: SlideNode[], index: number): SlideNode[] {
+  const scenes = findScenes(nodes), scene = scenes[index];
+  if (!scene) return nodes;
+  const after = followers(scenes, scene), by = after.length ? Math.max(0, after[0].box.x - scene.box.x) : 0, moving = new Set(after.flatMap(s => [...s.ids]));
+  return nodes.filter(n => !scene.ids.has(n.id)).map(n => by && moving.has(n.id) ? { ...n, position: { ...n.position, x: n.position.x - by } } : n);
+}
+/** The scenes that come after this one in the same row. */
+export function followers(scenes: Scene[], scene: Scene): Scene[] {
+  const row = rowsOf(scenes).find(r => r.includes(scene)) ?? [];
+  return row.slice(row.indexOf(scene) + 1);
+}
+
 /** While presenting, a scene grows up to this many times to fill the screen. */
 export const CLOSE_UP = 2.5;
 /** Same scale for all scenes, with room around them: only what would not fit gets smaller. With `closest`, small scenes also grow up to it. */
@@ -167,28 +212,24 @@ export function openData<T extends { nodes: SlideNode[]; background?: string }>(
 /** Put an element alone in a new scene at this point of the line, keeping the distance to the neighbours. */
 export function startScene(nodes: SlideNode[], node: SlideNode, at: { x: number; y: number }): SlideNode[] {
   const { width, height } = boxOf(node);
-  const row = lineAt(findScenes(nodes), at.y);
+  const row = rowAt(findScenes(nodes), at.y);
   const next = row.filter(s => centerOf(s.box).x >= at.x), previous = row.filter(s => centerOf(s.box).x < at.x).pop();
-  const y = row.length ? centerOf(row[0].box).y : at.y;
+  const beside = previous ?? next[0], y = beside ? centerOf(beside.box).y : at.y;
   const x = previous ? previous.box.x + previous.box.width + SCENE_GAP : next.length ? next[0].box.x - SCENE_GAP - width : at.x - width / 2;
   const missing = next.length ? Math.max(0, x + width + SCENE_GAP - next[0].box.x) : 0;
   const moving = new Set(next.flatMap(s => [...s.ids]));
   return [...nodes.map(n => missing && moving.has(n.id) ? { ...n, position: { ...n.position, x: n.position.x + missing } } : n), { ...node, width, height, position: { x, y: y - height / 2 } }];
 }
+/** The row that is closest to this height. */
+const rowAt = (scenes: Scene[], y: number): Scene[] => {
+  const far = (row: Scene[]) => Math.min(...row.map(s => Math.abs(centerOf(s.box).y - y)));
+  return rowsOf(scenes).sort((a, b) => far(a) - far(b))[0] ?? [];
+};
 /** The scenes that share a line with this height. */
 export const lineAt = (scenes: Scene[], y: number) => {
   const near = scenes.filter(s => Math.abs(centerOf(s.box).y - y) <= Math.max(SAME_SCENE, s.box.height / 2));
   return near.length ? near : scenes.slice(-1);
 };
-/** Swap a scene with the one before or after it. */
-export function moveScene(nodes: SlideNode[], index: number, step: -1 | 1): SlideNode[] {
-  const scenes = findScenes(nodes), a = scenes[Math.min(index, index + step)], b = scenes[Math.max(index, index + step)];
-  if (!a || !b || a === b) return nodes;
-  const ya = centerOf(a.box).y, yb = centerOf(b.box).y, sameLine = b.box.x >= a.box.x + a.box.width;
-  const toA = { x: a.box.x - b.box.x, y: ya - yb };
-  const toB = { x: sameLine ? b.box.x + b.box.width - a.box.width - a.box.x : b.box.x - a.box.x, y: yb - ya };
-  return nodes.map(n => { const m = a.ids.has(n.id) ? toB : b.ids.has(n.id) ? toA : null; return m ? { ...n, position: { x: n.position.x + m.x, y: n.position.y + m.y } } : n; });
-}
 /** One scene for each selected element, in the order they are in. */
 export function separate(nodes: SlideNode[], ids: Set<string>): SlideNode[] {
   const items = nodes.filter(n => ids.has(n.id)).sort((a, b) => a.position.x - b.position.x);
@@ -198,4 +239,12 @@ export function separate(nodes: SlideNode[], ids: Set<string>): SlideNode[] {
   let x = bounds.x;
   const positions = new Map(items.map(n => { const box = boxOf(n), position = { x, y: y - box.height / 2 }; x += box.width + SCENE_GAP; return [n.id, position]; }));
   return keepDistance(nodes.map(n => positions.has(n.id) ? { ...n, position: positions.get(n.id)! } : n), scenes);
+}
+
+const KINDS: Record<string, string> = { image: 'Imagem', video: 'Vídeo', emoji: 'Emoji', logo: 'Logo', drawing: 'Desenho', shape: 'Fundo' };
+/** What a scene is called: its first words, or what it shows. */
+export function sceneTitle(nodes: SlideNode[]): string {
+  const items = [...nodes].sort((a, b) => a.position.y - b.position.y || a.position.x - b.position.x), text = items.find(n => n.data.kind === 'text' && n.data.text?.trim());
+  const words = text?.data.text?.trim().replace(/\s+/g, ' ') ?? '';
+  return words ? words.length > 48 ? `${words.slice(0, 47).trimEnd()}…` : words : KINDS[(items.find(n => n.data.kind !== 'shape') ?? items[0])?.data.kind] ?? '';
 }

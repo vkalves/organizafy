@@ -2,14 +2,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { createPortal } from 'react-dom';
 import { ReactFlow, ReactFlowProvider, Background, Panel, ViewportPortal, applyNodeChanges, useReactFlow, type NodeChange, type Viewport } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { ArrowLeft, ChevronLeft, ChevronRight, Copy, GalleryHorizontal, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, MoveLeft, MoveRight, Pencil, Play, Plus, Redo2, Save, Scan, Shapes, Smile, Trash2, Type, Undo2, Video, X } from 'lucide-react';
+import { ArrowLeft, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Play, Plus, Redo2, Save, Scan, Shapes, Smile, Type, Undo2, Video, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { SlideContext } from './context';
 import { gridNodes } from './layout';
 import { mediaBox, mediaDimensions } from './media';
-import { appendTo, boundsOf, boxOf, cameraFor, centerOf, CLOSE_UP, findScenes, lineAt, lineUp, lineUpScenes, moveScene, openData, resizeInScene, SCENE_GAP, closeGap, separate, startScene, type Box, type Scene } from './scenes';
+import { appendTo, boundsOf, boxOf, cameraFor, centerOf, CLOSE_UP, findScenes, followers, joinNext, lineAt, lineUp, lineUpScenes, openData, reorderScenes, resizeInScene, SCENE_GAP, closeGap, separate, startScene, withoutScene, type Box, type Scene } from './scenes';
+import { SceneFrames, SceneStrip } from './SceneStrip';
 import { SlideNode } from './SlideNode';
 import { Colors, EmojiPicker, IconButton, LogoPicker, MAX_FONT, SelectionBar, Thickness } from './SlideTools';
 import { snapBox, type Guide } from './snap';
@@ -25,7 +26,7 @@ const easing = (t: number) => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
 type Tool = 'select' | 'hand' | 'pencil';
 type Snapshot = { title: string; data: SlideData };
 /** An empty scene waiting for its first element. The scenes after it step aside meanwhile. */
-type Blank = { at: Point; moved: Set<string>; room: number };
+type Blank = { at: Point; after: string; moved: Set<string>; room: number };
 type Props = { fitOnOpen?: boolean; row: SlideRow; userId: string; onBack: () => void; onSave: (title: string, data: SlideData) => Promise<boolean>; onUpload: (file: File) => Promise<{ src: string; storagePath: string }> };
 function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Props) {
   void fitOnOpen;
@@ -152,6 +153,9 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   };
   const reveal = (id: string) => { const scene = findScenes(nodesRef.current).find(s => s.ids.has(id)); if (scene) { focus.current = id; fly(scene.box); } };
   const active = activeScene(scenes), index = presenting ? step : active ? scenes.indexOf(active) : -1;
+  /** While something is being dragged on the panel, the list of scenes waits to see where it stops. */
+  const held = nodes.some(n => n.dragging), strip = useRef({ nodes, scenes, current: index });
+  if (!held) strip.current = { nodes, scenes, current: index };
   const move = (by: 1 | -1) => {
     if (overview) return go(step);
     if (presenting) return go(step + by);
@@ -159,14 +163,14 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     const at = blank ? blank.at.x : middle().x, after = findScenes(nodesRef.current).findIndex(s => centerOf(s.box).x >= at);
     go(by > 0 ? (after < 0 ? scenes.length - 1 : after) : (after < 0 ? scenes.length - 1 : after - 1));
   };
-  const newScene = () => {
+  const newScene = (after?: number) => {
     closeBlank();
-    const all = findScenes(nodesRef.current), from = activeScene(all) ?? all[all.length - 1];
+    const all = findScenes(nodesRef.current), from = (after === undefined ? activeScene(all) : all[after]) ?? all[all.length - 1];
     if (!from) return;
     const { y } = centerOf(from.box), right = from.box.x + from.box.width;
-    const following = lineAt(all, y).filter(s => s.box.x >= right);
+    const following = followers(all, from);
     const room = following.length ? Math.max(0, SCENE_GAP * 2.3 - (following[0].box.x - right)) : 0;
-    const next: Blank = { at: { x: right + 1, y }, moved: new Set(following.flatMap(s => [...s.ids])), room };
+    const next: Blank = { at: { x: right + 1, y }, after: [...from.ids][0], moved: new Set(following.flatMap(s => [...s.ids])), room };
     setEditing(null); setTool('select'); setOverview(false);
     apply(nodesRef.current.map(n => ({ ...n, selected: false, position: next.moved.has(n.id) ? { ...n.position, x: n.position.x + room } : n.position })));
     focus.current = null; blankRef.current = next; setBlank(next);
@@ -277,14 +281,17 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     change(ns => mode === 'grid' ? gridNodes(ns) : mode === 'separate' ? separate(ns, ids) : lineUp(ns, ids, mode === 'row' ? 'x' : 'y'));
     if (mode === 'separate') seeAll(); else reveal(first);
   };
-  const sceneNodes = (scene: Scene) => nodesRef.current.filter(n => scene.ids.has(n.id));
-  const shiftScene = (by: -1 | 1) => { const id = active && [...active.ids][0]; if (!id) return; change(ns => moveScene(ns, index, by)); reveal(id); };
-  const removeScene = () => {
-    if (!active) return;
-    const next = lineAt(scenes, centerOf(active.box).y).find(s => s.box.x > active.box.x + active.box.width), by = next ? next.box.x - active.box.x : 0;
-    const after = new Set(next ? lineAt(scenes, centerOf(active.box).y).filter(s => s.box.x >= next.box.x).flatMap(s => [...s.ids]) : []);
-    change(ns => ns.filter(n => !active.ids.has(n.id)).map(n => after.has(n.id) ? { ...n, position: { ...n.position, x: n.position.x - by } } : n));
-    setEditing(null); go(Math.min(index, scenes.length - 2));
+  /** Change the scenes and go to the one with this element. */
+  const rearrange = (fn: (items: SlideNodeType[]) => SlideNodeType[], id: string | undefined) => { closeBlank(); setEditing(null); setOverview(false); change(items => onlySelect(fn(items), new Set())); if (id) reveal(id); };
+  const idIn = (i: number) => [...(findScenes(nodesRef.current)[i]?.ids ?? [])][0];
+  const sceneActions = {
+    go, add: newScene, move,
+    seeAll: () => overview ? go(step) : seeAll(),
+    tidy: () => { closeBlank(); change(lineUpScenes); seeAll(); },
+    reorder: (from: number, to: number) => rearrange(items => reorderScenes(items, from, to), idIn(from)),
+    join: (i: number) => rearrange(items => joinNext(items, i), idIn(i)),
+    duplicate: (i: number) => { const scene = findScenes(nodesRef.current)[i]; if (scene) insert(copies(nodesRef.current.filter(n => scene.ids.has(n.id))), { after: scene }); },
+    remove: (i: number) => rearrange(items => withoutScene(items, i), idIn(i + 1) ?? idIn(i - 1)),
   };
 
   // --- Saving
@@ -337,9 +344,10 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     const first = findScenes(nodesRef.current)[0];
     if (first) requestAnimationFrame(() => fly(first.box, 0, CLOSE_UP));
   };
+  const back = useRef<{ box: Box; until: number } | null>(null);
   const leave = () => {
-    // Back to the scale used for editing, where all scenes have the same one.
-    const scene = findScenes(nodesRef.current)[step]; if (scene && !overview) fly(scene.box, 0);
+    // Back to the scale used for editing, where all scenes have the same one, once the panel has its size back.
+    const scene = findScenes(nodesRef.current)[step]; if (scene && !overview) { fly(scene.box, 0); back.current = { box: scene.box, until: performance.now() + 1500 }; }
     setPresenting(false); setTool('select'); setOverview(false); if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
   };
   const leaveRef = useRef(leave); leaveRef.current = leave;
@@ -372,6 +380,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const resized = useRef((_size: { width: number; height: number }, _old: { width: number; height: number }) => {});
   resized.current = (size, old) => {
     if (presenting && !moved.current) { if (overview) seeAll(); else go(step, 0); return; }
+    if (!presenting && back.current && performance.now() < back.current.until) return fly(back.current.box, 0);
+    if (flight.current && performance.now() < flight.current.until) return fly(flight.current.box, 400, flight.current.closest);
     const v = view.current, scale = (s: typeof size) => Math.min(s.width / 1920, s.height / 1080), zoom = Math.min(5, Math.max(.02, v.zoom * scale(size) / scale(old)));
     void flow.setViewport({ x: size.width / 2 - (old.width / 2 - v.x) / v.zoom * zoom, y: size.height / 2 - (old.height / 2 - v.y) / v.zoom * zoom, zoom });
   };
@@ -547,7 +557,6 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="slides-tool ml-auto" title="Mais opções" aria-label="Mais opções"><MoreHorizontal /></button></DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
           <DropdownMenuItem onSelect={() => { setLink(''); setLinkKind('image'); }}><Link2 />Imagem ou vídeo por link</DropdownMenuItem>
-          <DropdownMenuItem disabled={scenes.length < 2} onSelect={() => { change(lineUpScenes); seeAll(); }}><GalleryHorizontal />Colocar todas as cenas em linha</DropdownMenuItem>
           <DropdownMenuItem disabled={!nodes.length} onSelect={() => apply(nodesRef.current.map(n => ({ ...n, selected: true })))}><Scan />Selecionar tudo</DropdownMenuItem>
           <DropdownMenuSeparator /><DropdownMenuItem onSelect={() => setHelp(true)}><HelpCircle />Como usar</DropdownMenuItem>
         </DropdownMenuContent>
@@ -560,7 +569,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         onInit={openAt}
         onNodesChange={onNodesChange} onNodeDragStart={checkpoint} onSelectionDragStart={checkpoint}
         onMove={(_, v) => { view.current = v; repaint(); }}
-        onMoveStart={(e, v) => { if (!e) return; swipe.current = v; if (!presenting) { focus.current = null; setOverview(false); } }}
+        onMoveStart={(e, v) => { if (!e) return; swipe.current = v; back.current = null; if (!presenting) { focus.current = null; setOverview(false); } }}
         onMoveEnd={(e, v) => { view.current = v; setViewport(v); if (!e) return; if (presenting && swipe.current) settle(swipe.current, v, e); swipe.current = null; }}
         nodesDraggable={!presenting && tool === 'select'} nodesConnectable={false} disableKeyboardA11y multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
         elementsSelectable={!presenting && tool === 'select'}
@@ -594,29 +603,17 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
           <button type="button" title="Lápis (P)" aria-label="Lápis" aria-pressed={drawing} onClick={toggleDrawing}><Pencil /></button>
           <button type="button" title="Sair (Esc)" aria-label="Sair da apresentação" onClick={leave}><X /></button>
         </div></Panel>}
-        {!presenting && nodes.length > 0 && <Panel position="bottom-center"><div className="slides-scenes" role="toolbar" aria-label="Cenas">
-          <IconButton label="Cena anterior" disabled={index === 0 && !overview} onClick={() => move(-1)}><ChevronLeft /></IconButton>
-          <span className="slides-scene-count" aria-live="polite">{overview || index < 0 ? (blank ? 'Cena nova' : `${scenes.length} ${scenes.length === 1 ? 'cena' : 'cenas'}`) : `${index + 1} / ${scenes.length}`}</span>
-          <IconButton label="Próxima cena" disabled={index === scenes.length - 1 && !overview} onClick={() => move(1)}><ChevronRight /></IconButton>
-          <span className="slides-toolbar-divider" aria-hidden="true" />
-          <button type="button" className="slides-textbutton" title="Nova cena (N)" onClick={newScene}><Plus />Nova cena</button>
-          <button type="button" className="slides-textbutton" title="Ver tudo (0)" onClick={() => overview ? go(step) : seeAll()}><Scan />Ver tudo</button>
-          <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="slides-tool" title="Opções da cena" aria-label="Opções da cena" disabled={!active}><MoreHorizontal /></button></DropdownMenuTrigger>
-            <DropdownMenuContent side="top" align="end" sideOffset={10} className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
-              <DropdownMenuItem disabled={index <= 0} onSelect={() => shiftScene(-1)}><MoveLeft />Mover cena para a esquerda</DropdownMenuItem>
-              <DropdownMenuItem disabled={index === scenes.length - 1} onSelect={() => shiftScene(1)}><MoveRight />Mover cena para a direita</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => { if (active) insert(copies(sceneNodes(active)), { after: active }); }}><Copy />Duplicar cena</DropdownMenuItem>
-              <DropdownMenuSeparator /><DropdownMenuItem onSelect={removeScene}><Trash2 />Excluir cena</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div></Panel>}
+        {!presenting && scenes.length > 1 && (overview || held || zoomedOut(scenes)) && <SceneFrames scenes={scenes} current={index} onOpen={overview && !drawing && !held ? go : undefined} />}
       </ReactFlow>
     </div>
+    {!presenting && <SceneStrip {...strip.current} blankAt={!scenes.length ? 0 : blank ? Math.max(0, scenes.findIndex(s => s.ids.has(blank.after))) + 1 : null} overview={overview} actions={sceneActions} />}
     <input hidden multiple ref={imageInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={e => { void upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
     <input hidden multiple ref={videoInput} type="file" accept="video/mp4,video/webm,video/ogg,video/quicktime" onChange={e => { void upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
     <Dialog open={!!linkKind} onOpenChange={open => { if (!open) setLinkKind(null); }}><DialogContent><DialogHeader><DialogTitle>Imagem ou vídeo por link</DialogTitle></DialogHeader><p className="text-sm text-muted-foreground">Use o endereço direto de uma imagem ou vídeo. Links de páginas do YouTube e Instagram não são arquivos de vídeo.</p><select className="rounded border border-border bg-secondary p-2" aria-label="Tipo de mídia" value={linkKind || 'image'} onChange={e => setLinkKind(e.target.value as 'image' | 'video')}><option value="image">Imagem</option><option value="video">Vídeo</option></select><input aria-label="Endereço da mídia" placeholder="https://…" className="rounded border border-border bg-secondary p-2" value={link} onChange={e => setLink(e.target.value)} /><button className="rounded bg-primary p-2 text-primary-foreground" onClick={() => { const url = safeMediaUrl(link); if (!url) return toast.error('Informe um endereço http ou https válido.'); void addMedia(linkKind!, url, 'Mídia por link', url); setLinkKind(null); }}>Adicionar</button></DialogContent></Dialog>
     <Dialog open={help} onOpenChange={setHelp}><DialogContent><DialogHeader><DialogTitle>Como usar</DialogTitle></DialogHeader><ul className="list-disc space-y-2 pl-4 text-sm">
       <li>O painel é uma linha de cenas. O que está perto fica na mesma cena; o que está longe é outra.</li>
+      <li>Embaixo ficam as cenas na ordem da apresentação. Clique em uma para ir até ela e arraste para mudar a ordem. No ⋯ de cada uma dá para duplicar, juntar com a próxima ou excluir.</li>
+      <li>Se as cenas estiverem espalhadas, use Arrumar em linha.</li>
       <li>Clique em Texto, Imagem, Vídeo ou Emoji: o elemento entra ao lado do que já está na cena, alinhado.</li>
       <li>Você também pode colar (Ctrl+V) ou arrastar arquivos, e dar dois cliques no fundo para escrever ali.</li>
       <li>Em Desenhar, faça setas, círculos e rabiscos à mão, por cima de qualquer coisa. Aperte Esc quando terminar.</li>

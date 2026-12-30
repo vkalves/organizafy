@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendTo, boxOf, cameraFor, centerOf, CLOSE_UP, closeGap, ELEMENT_GAP, findScenes, lineUp, lineUpScenes, moveScene, openData, resizeInScene, SCENE_GAP, separate, startScene } from './scenes';
+import { appendTo, boxOf, cameraFor, centerOf, CLOSE_UP, closeGap, ELEMENT_GAP, findScenes, isLinedUp, joinNext, lineUp, lineUpScenes, openData, reorderScenes, resizeInScene, SCENE_GAP, sceneTitle, separate, startScene, withoutScene } from './scenes';
 import type { SlideNode } from './types';
 
 const node = (id: string, x: number, y: number, width = 400, height = 200, data: Partial<SlideNode['data']> = {}): SlideNode =>
@@ -32,14 +32,44 @@ describe('scenes on the line', () => {
   it('starts the first scene where it was asked to', () => {
     expect(at(startScene([], node('new', 0, 0), { x: 0, y: 0 }), 'new')).toEqual({ x: -200, y: -100 });
   });
-  it('swaps neighbours and keeps the ends of the line in place', () => {
-    const next = moveScene(line(), 0, 1);
-    expect(order(next)).toEqual(['b', 'a1+a2', 'c']);
-    expect(at(next, 'b').x).toBe(0);
-    expect(at(next, 'a2').x + 400).toBe(3000);
+  it('reads scattered scenes from left to right, whatever their height', () => {
+    expect(order([node('d', 6000, -900), node('b', 2000, 700), node('a', 0, 0), node('c', 4000, -300)])).toEqual(['a', 'b', 'c', 'd']);
+    // Only what is below another scene starts a new row.
+    expect(order([node('b2', 2100, 1700), node('a2', 2000, 0), node('b1', 100, 1500), node('a1', 0, 100)])).toEqual(['a1', 'a2', 'b1', 'b2']);
+  });
+  it('takes a scene to any place in the order, with everything on one line at the same distance', () => {
+    const next = reorderScenes(line(), 0, 2), scenes = findScenes(next);
+    expect(order(next)).toEqual(['b', 'c', 'a1+a2']);
     expect(at(next, 'a2').x - at(next, 'a1').x).toBe(560);
-    expect(order(moveScene(next, 1, -1))).toEqual(['a1+a2', 'b', 'c']);
-    const nodes = line(); expect(moveScene(nodes, 0, -1)).toBe(nodes);
+    expect(scenes.slice(1).map((s, i) => s.box.x - scenes[i].box.x - scenes[i].box.width)).toEqual([SCENE_GAP, SCENE_GAP]);
+    expect(order(reorderScenes(next, 2, 0))).toEqual(['a1+a2', 'b', 'c']);
+    expect(order(reorderScenes([node('c', 4000, 900), node('a', 0, 0), node('b', 2000, -800)], 2, 0))).toEqual(['c', 'a', 'b']);
+    const nodes = line(); expect(reorderScenes(nodes, 0, -1)).toBe(nodes); expect(reorderScenes(nodes, 2, 3)).toBe(nodes); expect(reorderScenes(nodes, 1, 1)).toBe(nodes);
+  });
+  it('knows when the scenes are scattered', () => {
+    const messy = [node('a', 0, 0), node('b', 2000, 900), node('c', 4000, -300)];
+    expect(isLinedUp(findScenes(messy))).toBe(false);
+    expect(isLinedUp(findScenes(lineUpScenes(messy)))).toBe(true);
+    expect(isLinedUp(findScenes([node('a', 0, 0), node('b', 9000, 0)]))).toBe(false);
+    expect(isLinedUp([])).toBe(true);
+  });
+  it('joins a scene with the next one and brings the rest along', () => {
+    const next = joinNext(line(), 0);
+    expect(order(next)).toEqual(['a1+a2+b', 'c']);
+    expect(at(next, 'b')).toEqual({ x: 960 + ELEMENT_GAP, y: -100 });
+    expect(at(next, 'c').x - at(next, 'b').x).toBe(2400);
+    const nodes = line(); expect(joinNext(nodes, 2)).toBe(nodes);
+  });
+  it('deletes a scene and closes the space it leaves', () => {
+    const next = withoutScene(line(), 1);
+    expect(order(next)).toEqual(['a1+a2', 'c']);
+    expect(at(next, 'c').x).toBe(2600);
+    expect(order(withoutScene(line(), 2))).toEqual(['a1+a2', 'b']);
+  });
+  it('names a scene after its first words, or what it shows', () => {
+    expect(sceneTitle([node('i', 0, 0), node('t', 0, 300, 400, 100, { kind: 'text', text: ' Minha\nhistória ' })])).toBe('Minha história');
+    expect(sceneTitle([node('i', 0, 0)])).toBe('Imagem');
+    expect(sceneTitle([node('t', 0, 0, 400, 100, { kind: 'text', text: 'a'.repeat(90) })])).toHaveLength(48);
   });
   it('gives each selected element its own scene and pushes the rest', () => {
     const next = separate(line(), new Set(['a1', 'a2']));
