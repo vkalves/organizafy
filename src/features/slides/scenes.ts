@@ -129,7 +129,9 @@ export function lineUpScenes(nodes: SlideNode[]): SlideNode[] {
   }
   return nodes.map(n => { const m = moves.get(n.id)!; return m.x || m.y ? { ...n, position: { x: n.position.x + m.x, y: n.position.y + m.y } } : n; });
 }
-/** Same scale for all scenes, with room around them. Only what would not fit gets smaller. */
+/** While presenting, a scene grows up to this many times to fill the screen. */
+export const CLOSE_UP = 2.5;
+/** Same scale for all scenes, with room around them: only what would not fit gets smaller. With `closest`, small scenes also grow up to it. */
 export function cameraFor(box: Box, stage: { width: number; height: number }, closest?: number) {
   const scale = closest ?? Math.max(.5, Math.min(stage.width / SCREEN.width, stage.height / SCREEN.height));
   return { ...centerOf(box), zoom: Math.max(.02, Math.min(scale, stage.width * .86 / box.width, stage.height * .8 / box.height)) };
