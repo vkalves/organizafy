@@ -3,18 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({ user: { id: 'tester' } }) }));
 vi.mock('@/hooks/useSupabaseCrud', () => ({ useSupabaseCrud: () => ({ data: [], loading: false, create: mocks.create, update: vi.fn(), remove: vi.fn() }) }));
-vi.mock('@/features/slides/SlidesEditor', () => ({ SlidesEditor: ({ row, fitOnOpen }: { row: { title: string }; fitOnOpen: boolean }) => <div>Editor: {row.title} {fitOnOpen ? 'enquadrado' : ''}</div> }));
+vi.mock('@/features/slides/SlidesEditor', () => ({ SlidesEditor: ({ row }: { row: { title: string } }) => <div>Editor: {row.title}</div> }));
 import Slides from './Slides';
 const contents = JSON.stringify({ title: 'Importado', data: { kind: 'slides', version: 1, nodes: [{ position: { x: 0, y: 0 }, style: { width: 300, height: 100 }, data: { kind: 'text', text: 'Teste' } }] } });
 function file(text: string) { const f = new File([text], 'slide.json'); Object.defineProperty(f, 'text', { value: async () => text }); return f; }
 afterEach(cleanup);
 beforeEach(() => mocks.create.mockReset());
 describe('importing slides from the library screen', () => {
-  it('creates a new record and opens it framed for editing', async () => {
+  it('creates a new record and opens it for editing', async () => {
     mocks.create.mockImplementation(async input => ({ ...input, id: 'new', updated_at: new Date().toISOString() }));
     render(<Slides />);
     fireEvent.change(screen.getByLabelText('Arquivo de slide'), { target: { files: [file(contents)] } });
-    expect(await screen.findByText('Editor: Importado enquadrado')).toBeVisible();
+    expect(await screen.findByText('Editor: Importado')).toBeVisible();
     expect(mocks.create).toHaveBeenCalledTimes(1);
     expect(mocks.create.mock.calls[0][0].data.nodes[0].data.text).toBe('Teste');
   });

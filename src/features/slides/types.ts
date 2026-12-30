@@ -27,7 +27,10 @@ export type SlideItem = {
   radius?: number;
 };
 export type SlideNode = Node<SlideItem, 'slide'>;
-export type SlideData = { kind: 'slides'; version: 1; background?: string; showGrid?: boolean; nodes: SlideNode[]; viewport: Viewport };
+/** `scale` is how many times bigger than a Full HD screen a scene had to be to hold what is in it. */
+export type SceneItem = { id: string; scale?: number };
+/** `scenes` are in the order they are shown, and `last` is the one that was being edited. Older presentations have neither. */
+export type SlideData = { kind: 'slides'; version: 1; background?: string; showGrid?: boolean; nodes: SlideNode[]; scenes?: SceneItem[]; last?: string; viewport: Viewport };
 export type SlideRow = { id: string; title: string; data: SlideData; updated_at: string };
 export const emptySlides = (): SlideData => ({ kind: 'slides', version: 1, background: '#000000', showGrid: false, nodes: [], viewport: { x: 80, y: 80, zoom: 1 } });
 export function isSlideData(data: unknown): data is SlideData {

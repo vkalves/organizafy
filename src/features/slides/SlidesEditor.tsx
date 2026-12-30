@@ -1,16 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ReactFlow, ReactFlowProvider, Background, Panel, ViewportPortal, applyNodeChanges, useReactFlow, type NodeChange, type Viewport } from '@xyflow/react';
+import { ReactFlow, ReactFlowProvider, Background, Panel, ViewportPortal, applyNodeChanges, useKeyPress, useReactFlow, useStore, type CoordinateExtent, type NodeChange, type Viewport } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { ArrowLeft, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Play, Plus, Redo2, Save, Scan, Shapes, Smile, Type, Undo2, Video, X } from 'lucide-react';
+import { ArrowLeft, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Play, Redo2, Save, Scan, Shapes, Smile, Type, Undo2, Video, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { SlideContext } from './context';
-import { gridNodes } from './layout';
+import { arranged, arrange as arrangeIn, type Arrangement } from './layout';
 import { mediaBox, mediaDimensions } from './media';
-import { appendTo, boundsOf, boxOf, cameraFor, centerOf, CLOSE_UP, findScenes, followers, joinNext, lineAt, lineUp, lineUpScenes, openData, reorderScenes, resizeInScene, SCENE_GAP, closeGap, separate, startScene, withoutScene, type Box, type Scene } from './scenes';
-import { SceneFrames, SceneStrip } from './SceneStrip';
+import { openData, type OpenData } from './open';
+import { addScene, boundsOf, boxOf, cameraFor, centerOf, changedScene, contentsOf, duplicateScene, fill, framesOf, insideOf, isRow, joinNext, keepInside, moveScene, newScene, place, removeScene, resized as resizedText, sceneAt, separate, shift, touching, wholeScene, without, type Board, type Box } from './scenes';
+import { Frames, SceneStrip } from './SceneStrip';
 import { SlideNode } from './SlideNode';
 import { Colors, EmojiPicker, IconButton, LogoPicker, MAX_FONT, SelectionBar, Thickness } from './SlideTools';
 import { snapBox, type Guide } from './snap';
@@ -21,29 +22,46 @@ import './slides.css';
 const nodeTypes = { slide: SlideNode };
 const COPY_TYPE = 'application/x-organizafy-slides';
 const NEW_TEXT = 'Escreva sua ideia';
-const typing = (target: EventTarget | null) => target instanceof Element && !!target.closest('input,textarea,select,[contenteditable=true],[role=dialog],[role=menu]');
+/** Around the scenes, while editing: darker than this is the scene. */
+const AROUND = '#17171c';
+const ANYWHERE: CoordinateExtent = [[-Infinity, -Infinity], [Infinity, Infinity]];
+const typing = (target: EventTarget | null) => target instanceof Element && !!target.closest('input:not([type=range],[type=color]),textarea,select,[contenteditable=true],[role=dialog],[role=menu]');
 const easing = (t: number) => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
 type Tool = 'select' | 'hand' | 'pencil';
+type Stage = { width: number; height: number };
+/** What to look at, for the space there is. */
+type Aim = (stage: Stage) => Point & { zoom: number };
 type Snapshot = { title: string; data: SlideData };
-/** An empty scene waiting for its first element. The scenes after it step aside meanwhile. */
-type Blank = { at: Point; after: string; moved: Set<string>; room: number };
-type Props = { fitOnOpen?: boolean; row: SlideRow; userId: string; onBack: () => void; onSave: (title: string, data: SlideData) => Promise<boolean>; onUpload: (file: File) => Promise<{ src: string; storagePath: string }> };
-function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Props) {
-  void fitOnOpen;
+/** Where something new goes. Without a point, counted from the middle of the scene, it finds its own place. */
+type Place = { scene?: string; point?: Point; edit?: boolean };
+type Props = { row: SlideRow; userId: string; onBack: () => void; onSave: (title: string, data: SlideData) => Promise<boolean>; onUpload: (file: File) => Promise<{ src: string; storagePath: string }> };
+/** On a narrow editor, the options of the selection cover the top of the panel. */
+const covered = (stage: Stage) => stage.width < 1200 ? 52 : 0;
+/** The scenes that are presented. The empty ones are left out. */
+const slidesOf = (board: Board) => contentsOf(board).flatMap((items, scene) => { const box = boundsOf(items.map(boxOf)); return box ? [{ scene, box, ids: new Set(items.map(n => n.id)) }] : []; });
+const onlySelect = (items: SlideNodeType[], ids: Set<string>) => items.map(n => !!n.selected === ids.has(n.id) ? n : { ...n, selected: ids.has(n.id) });
+const copies = (items: SlideNodeType[]) => cleanNodes(items).map(n => ({ ...n, id: crypto.randomUUID() }));
+
+function Canvas({ row, userId, onBack, onSave, onUpload }: Props) {
   const placeholder = useRef<HTMLDivElement>(null);
   const [portalHost] = useState(() => document.createElement('div'));
   const cacheKey = `organizafyd:slides:${userId}:${row.id}`;
-  const [initial] = useState<Snapshot>(() => {
-    try { const saved = JSON.parse(localStorage.getItem(cacheKey) || 'null'); if (saved?.data?.kind === 'slides' && Array.isArray(saved.data.nodes) && saved.at > Date.parse(row.updated_at)) return { title: saved.title, data: openData(saved.data) }; } catch { /* Cloud copy remains available. */ }
-    return { title: row.title, data: openData(row.data) };
+  /** What is saved, and the draft of something that could not be saved, if there is one. */
+  const [{ cloud, initial }] = useState((): Record<'cloud' | 'initial', { title: string; data: OpenData }> => {
+    const cloud = { title: row.title, data: openData(row.data) };
+    try { const draft = JSON.parse(localStorage.getItem(cacheKey) || 'null'); if (draft?.data?.kind === 'slides' && Array.isArray(draft.data.nodes) && draft.at > Date.parse(row.updated_at)) return { cloud, initial: { title: draft.title, data: openData(draft.data) } }; } catch { /* Cloud copy remains available. */ }
+    return { cloud, initial: cloud };
   });
   const [title, setTitle] = useState(initial.title);
-  const [nodes, setNodes] = useState<SlideNodeType[]>(initial.data.nodes);
-  const [viewport, setViewport] = useState(initial.data.viewport);
+  const [board, setBoard] = useState<Board>(() => ({ nodes: initial.data.nodes, scenes: initial.data.scenes }));
+  /** The scene being edited. Whatever is added goes to it. */
+  const [current, setCurrent] = useState(() => (initial.data.scenes.find(s => s.id === initial.data.last) ?? initial.data.scenes[0]).id);
   const [tool, setTool] = useState<Tool>('select');
   const [presenting, setPresenting] = useState(false);
   const [step, setStep] = useState(0);
   const [overview, setOverview] = useState(false);
+  /** While presenting, someone moved the view by hand and sees whatever is around. */
+  const [wandering, setWandering] = useState(false);
   const [idle, setIdle] = useState(false);
   const [corner, setCorner] = useState(false);
   const [editingFullscreen, setEditingFullscreen] = useState(false);
@@ -58,35 +76,51 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const [penWidth, setPenWidth] = useState(16);
   const [ink, setInk] = useState<Point[]>([]);
   const [guides, setGuides] = useState<Guide[]>([]);
-  const [blank, setBlank] = useState<Blank | null>(null);
+  const [dropAt, setDropAt] = useState<number | null>(null);
+  /** The number of the scene that was just deleted, to offer it back. */
+  const [deleted, setDeleted] = useState<{ scene: number } | null>(null);
   const [status, setStatus] = useState('Salvo');
-  const [uploading, setUploading] = useState(false);
+  /** Which file is being sent, while there is one. */
+  const [uploading, setUploading] = useState('');
   const [linkKind, setLinkKind] = useState<'image' | 'video' | null>(null);
   const [link, setLink] = useState('');
   const [help, setHelp] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
-  const history = useRef<SlideNodeType[][]>([]);
-  const future = useRef<SlideNodeType[][]>([]);
-  const nodesRef = useRef(nodes); nodesRef.current = nodes;
-  const blankRef = useRef(blank); blankRef.current = blank;
-  const view = useRef(viewport);
+  const history = useRef<Board[]>([]);
+  const future = useRef<Board[]>([]);
+  // What is on screen follows these two, which already have the last change when the next one starts.
+  const boardRef = useRef(board), currentRef = useRef(current);
+  const editingRef = useRef(editing); editingRef.current = editing;
+  const view = useRef<Viewport>(initial.data.viewport ?? { x: 0, y: 0, zoom: .5 });
   const stage = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const videoInput = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   const flow = useReactFlow<SlideNodeType>();
   const callbacks = useRef({ onSave, onUpload }); callbacks.current = { onSave, onUpload };
-  // Looking around is not a change: the position goes along with the next real one.
-  const content = (data: SlideData, items: SlideNodeType[]): SlideData => ({ ...data, kind: 'slides', version: 1, nodes: cleanNodes(items), viewport: undefined });
-  const serialized = JSON.stringify({ title, data: content(initial.data, nodes) });
+  const { nodes, scenes } = board;
+  // Looking around is not a change: the place goes along with the next real one.
+  const content = (data: SlideData, { nodes: items, scenes: all }: Board): SlideData => ({ ...data, kind: 'slides', version: 1, nodes: cleanNodes(items), scenes: all, last: undefined, viewport: undefined });
+  const serialized = JSON.stringify({ title, data: content(initial.data, board) });
   const latest = useRef(serialized); latest.current = serialized;
-  const saved = useRef<string>(); saved.current ??= JSON.stringify({ title: row.title, data: content(openData(row.data), openData(row.data).nodes) });
+  const saved = useRef<string>(); saved.current ??= JSON.stringify({ title: cloud.title, data: content(cloud.data, cloud.data) });
   const pending = useRef<Promise<boolean> | null>(null);
   const selection = nodes.filter(n => n.selected);
-  const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 650;
+  const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches, duration = calm ? 0 : 650;
 
-  // --- Camera and scenes
-  const screen = () => { const r = stage.current?.getBoundingClientRect(); return { width: r?.width || 1000, height: r?.height || 600 }; };
+  const frames = useMemo(() => framesOf(scenes), [scenes]);
+  const contents = useMemo(() => contentsOf(board), [board]);
+  const slides = useMemo(() => slidesOf(board), [board]);
+  const index = Math.max(0, scenes.findIndex(s => s.id === current));
+  const update = (next: Board) => { boardRef.current = next; setBoard(next); };
+  const setItems = (fn: (items: SlideNodeType[]) => SlideNodeType[]) => update({ ...boardRef.current, nodes: fn(boardRef.current.nodes) });
+  const choose = (id: string) => { currentRef.current = id; setCurrent(id); };
+  /** The position of the current scene, even right after a change. */
+  const at = () => Math.max(0, boardRef.current.scenes.findIndex(s => s.id === currentRef.current));
+  const deselect = () => { setEditing(null); if (boardRef.current.nodes.some(n => n.selected)) setItems(items => onlySelect(items, new Set())); };
+
+  // --- Camera
+  const screen = (): Stage => { const r = stage.current?.getBoundingClientRect(); return { width: r?.width || 1000, height: r?.height || 600 }; };
   const cleaning = useRef(0);
   /**
    * On some computers the browser repaints only part of what moved and leaves pieces of it behind. Changing
@@ -97,138 +131,134 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     flip(); clearTimeout(cleaning.current); cleaning.current = window.setTimeout(flip, 150);
   };
   useEffect(() => () => clearTimeout(cleaning.current), []);
+  /** What is being looked at, which stays in sight when the space changes. Nothing after someone moves the panel by hand. */
+  const aim = useRef<Aim | null>(null);
   /** While the camera is on its way: when it arrives. A press of the mouse stops it halfway. */
-  const flight = useRef<{ box: Box; closest?: number; until: number } | null>(null);
-  /** Someone zoomed or dragged while presenting: the view stays where they left it. */
-  const moved = useRef(false);
+  const flight = useRef<{ aim: Aim; until: number } | null>(null);
   /** The element shown up close in a presentation with a single scene. */
   const closeUp = useRef<string | null>(null);
-  const fly = (box: Box, ms = duration, closest?: number) => {
-    const size = screen(), { x, y, zoom } = cameraFor(box, size, closest), trip = ms ? { box, closest, until: performance.now() + ms } : null;
-    moved.current = false; flight.current = trip;
-    if (trip) setTimeout(() => { if (flight.current === trip && Math.abs(view.current.zoom / zoom - 1) < .01 && Math.abs(view.current.x - size.width / 2 + x * zoom) < 2) flight.current = null; }, ms + 60);
-    void flow.setViewport({ x: size.width / 2 - x * zoom, y: size.height / 2 - y * zoom, zoom }, { duration: ms, ease: easing, interpolate: 'linear' });
+  const fly = (to: Aim, ms = duration) => {
+    const size = screen(), { x, y, zoom } = to(size), next = { x: size.width / 2 - x * zoom, y: size.height / 2 - y * zoom, zoom }, trip = ms ? { aim: to, until: performance.now() + ms } : null;
+    const arrived = () => Math.abs(view.current.zoom / zoom - 1) < .001 && Math.abs(view.current.x - next.x) < .5 && Math.abs(view.current.y - next.y) < .5;
+    aim.current = to; flight.current = null;
+    if (arrived()) return;
+    flight.current = trip;
+    if (trip) setTimeout(() => { if (flight.current === trip && arrived()) flight.current = null; }, ms + 60);
+    void flow.setViewport(next, { duration: ms, ease: easing, interpolate: 'linear' });
   };
-  const resume = () => { if (flight.current) fly(flight.current.box, 300, flight.current.closest); };
-  const scenes = useMemo(() => findScenes(nodes), [nodes]);
-  const middle = (v = view.current) => { const size = screen(); return { x: (size.width / 2 - v.x) / v.zoom, y: (size.height / 2 - v.y) / v.zoom }; };
-  const zoomedOut = (all: Scene[]) => all.length > 1 && view.current.zoom < cameraFor(all[0].box, screen()).zoom * .6 && view.current.zoom < .5;
-  /** An element of the scene the camera went to, until someone moves the panel by hand. */
-  const focus = useRef<string | null>(null);
-  /** The scene being worked on: the one with the selection or the one in the middle of the screen. */
-  const activeScene = (all: Scene[]): Scene | undefined => {
-    const chosen = nodesRef.current.find(n => n.selected);
-    if (chosen) return all.find(s => s.ids.has(chosen.id));
-    if (blankRef.current || overview || zoomedOut(all)) return undefined;
-    const reached = focus.current && all.find(s => s.ids.has(focus.current!));
-    if (reached) return reached;
-    const at = middle(), half = screen().width / view.current.zoom / 2;
-    const distance = ({ box }: Scene) => Math.hypot(Math.max(box.x - at.x, 0, at.x - box.x - box.width), Math.max(box.y - at.y, 0, at.y - box.y - box.height));
-    const nearest = [...all].sort((a, b) => distance(a) - distance(b))[0];
-    return nearest && distance(nearest) < half * .7 ? nearest : undefined;
+  const resume = () => { if (flight.current) fly(flight.current.aim, 300); };
+  /** The whole screen of the scene being edited. */
+  const look = (ms = 260) => { setOverview(false); fly(size => wholeScene(framesOf(boardRef.current.scenes)[at()], size, covered(size)), calm ? 0 : ms); };
+  const seeAll = () => { deselect(); setOverview(true); fly(size => cameraFor(boundsOf(presenting ? slidesOf(boardRef.current).map(s => s.box) : framesOf(boardRef.current.scenes))!, size), presenting ? duration : calm ? 0 : 350); };
+  /** Change the scenes while the current one stays still on screen, wherever it is now on the line. */
+  const hold = (fn: () => void) => {
+    const middle = () => centerOf(framesOf(boardRef.current.scenes)[at()]).x, before = middle();
+    fn();
+    const by = (middle() - before) * view.current.zoom;
+    if (by) void flow.setViewport({ ...view.current, x: view.current.x - by });
   };
-  const apply = (next: SlideNodeType[]) => { nodesRef.current = next; setNodes(next); };
-  const closeBlank = () => {
-    const old = blankRef.current;
-    if (!old) return;
-    blankRef.current = null; setBlank(null);
-    if (old.room) apply(nodesRef.current.map(n => old.moved.has(n.id) ? { ...n, position: { ...n.position, x: n.position.x - old.room } } : n));
+  /** Go to a scene to edit it. */
+  const go = (to: number) => {
+    const all = boardRef.current.scenes;
+    choose(all[Math.max(0, Math.min(all.length - 1, to))].id);
+    deselect(); setTool(t => t === 'hand' ? 'select' : t); look();
   };
-  const go = (index: number, ms = duration) => {
-    closeBlank();
-    const all = findScenes(nodesRef.current);
-    if (!all.length) return;
-    const to = Math.max(0, Math.min(all.length - 1, index));
-    setStep(to); setOverview(false); closeUp.current = null; [focus.current] = all[to].ids;
-    if (!presenting) deselect();
-    fly(all[to].box, ms, presenting ? CLOSE_UP : undefined);
-  };
-  const deselect = () => { setEditing(null); if (nodesRef.current.some(n => n.selected)) apply(nodesRef.current.map(n => ({ ...n, selected: false }))); };
-  const seeAll = () => {
-    closeBlank();
-    const box = boundsOf(nodesRef.current.map(boxOf)), all = findScenes(nodesRef.current), from = presenting ? undefined : activeScene(all);
-    if (!box) return;
-    if (from) setStep(all.indexOf(from));
-    deselect(); focus.current = null; setOverview(true); fly(box);
-  };
-  const reveal = (id: string) => { const scene = findScenes(nodesRef.current).find(s => s.ids.has(id)); if (scene) { focus.current = id; fly(scene.box); } };
-  const active = activeScene(scenes), index = presenting ? step : active ? scenes.indexOf(active) : -1;
-  /** While something is being dragged on the panel, the list of scenes waits to see where it stops. */
-  const held = nodes.some(n => n.dragging), strip = useRef({ nodes, scenes, current: index });
-  if (!held) strip.current = { nodes, scenes, current: index };
-  const move = (by: 1 | -1) => {
-    if (overview) return go(step);
-    if (presenting) return go(step + by);
-    if (index >= 0) return go(index + by);
-    const at = blank ? blank.at.x : middle().x, after = findScenes(nodesRef.current).findIndex(s => centerOf(s.box).x >= at);
-    go(by > 0 ? (after < 0 ? scenes.length - 1 : after) : (after < 0 ? scenes.length - 1 : after - 1));
-  };
-  const newScene = (after?: number) => {
-    closeBlank();
-    const all = findScenes(nodesRef.current), from = (after === undefined ? activeScene(all) : all[after]) ?? all[all.length - 1];
-    if (!from) return;
-    const { y } = centerOf(from.box), right = from.box.x + from.box.width;
-    const following = followers(all, from);
-    const room = following.length ? Math.max(0, SCENE_GAP * 2.3 - (following[0].box.x - right)) : 0;
-    const next: Blank = { at: { x: right + 1, y }, after: [...from.ids][0], moved: new Set(following.flatMap(s => [...s.ids])), room };
-    setEditing(null); setTool('select'); setOverview(false);
-    apply(nodesRef.current.map(n => ({ ...n, selected: false, position: next.moved.has(n.id) ? { ...n.position, x: n.position.x + room } : n.position })));
-    focus.current = null; blankRef.current = next; setBlank(next);
-    fly({ x: right + SCENE_GAP * 1.15 - 300, y: y - 200, width: 600, height: 400 });
+  /** The part of the line that is in sight. */
+  const seen = () => { const size = screen(), v = view.current; return { x: -v.x / v.zoom, y: -v.y / v.zoom, width: size.width / v.zoom, height: size.height / v.zoom }; };
+  const share = (frame: Box, area = seen()) => (Math.min(area.x + area.width, frame.x + frame.width) - Math.max(area.x, frame.x)) / Math.min(area.width, frame.width);
+  /** After someone moves the panel by hand, the scene being edited is one that can be seen. */
+  const follow = () => {
+    const all = framesOf(boardRef.current.scenes);
+    if (share(all[at()]) >= .15) return;
+    deselect(); choose(all[sceneAt(all, centerOf(seen()).x)].id);
   };
 
   // --- Changes
-  const checkpoint = () => { history.current = [...history.current.slice(-59), cleanNodes(nodesRef.current)]; future.current = []; setHistoryVersion(v => v + 1); };
-  const change = (fn: (n: SlideNodeType[]) => SlideNodeType[]) => { checkpoint(); apply(fn(nodesRef.current)); };
+  const snapshot = (): Board => ({ nodes: cleanNodes(boardRef.current.nodes), scenes: boardRef.current.scenes });
+  const checkpoint = () => { setDeleted(null); history.current = [...history.current.slice(-59), snapshot()]; future.current = []; setHistoryVersion(v => v + 1); };
+  const change = (fn: (b: Board) => Board) => { fresh.current = null; checkpoint(); hold(() => update(fn(boardRef.current))); };
+  /** A text being written for the first time in a scene where everything is in a row: it finds its place again as it grows. */
+  const fresh = useRef<{ id: string; before: Board } | null>(null);
   /** Strokes that are being drawn together, such as the line and the tip of an arrow. */
   const sketch = useRef<{ id: string; strokes: Point[][]; color: string; width: number } | null>(null);
-  const travel = (from: typeof history, to: typeof history) => { closeBlank(); sketch.current = null; const next = from.current.pop(); if (!next) return; to.current.push(cleanNodes(nodesRef.current)); apply(next); setEditing(null); setHistoryVersion(v => v + 1); };
+  const travel = (from: typeof history, to: typeof history) => {
+    const now = snapshot(), was = at(); let next = from.current.pop();
+    // Steps where nothing changed in the end are not worth a click.
+    while (next && JSON.stringify(next) === JSON.stringify(now)) next = from.current.pop();
+    setHistoryVersion(v => v + 1); setDeleted(null);
+    if (!next) return;
+    sketch.current = null; fresh.current = null; to.current.push(now); setEditing(null);
+    const changed = changedScene(now, next), stays = next.scenes.some(s => s.id === currentRef.current);
+    // Without a scene that had just been created, it goes back to the one it came from.
+    const beside = Math.max(0, Math.min(to === future ? was - 1 : was, next.scenes.length - 1));
+    hold(() => { update(next!); if (!stays) choose(next!.scenes[beside].id); });
+    if (presenting) { if (aim.current) show(step); return; }
+    // What was undone has to be seen.
+    if (changed >= 0) choose(next.scenes[changed].id);
+    if (aim.current || changed >= 0 && changed !== was) look();
+  };
   const undo = () => travel(history, future), redo = () => travel(future, history);
   const mediaSize = (id: string, src: string | undefined, width: number, height: number) => {
-    const fit = (items: SlideNodeType[]) => {
+    const fit = (old: Board) => {
       let changed = false;
-      const next = items.map(node => {
+      const next = old.nodes.map(node => {
         const fitted = node.id === id && node.data.src === src ? fitMediaNode(node, width, height) : node;
         if (fitted !== node) changed = true;
         return fitted;
       });
-      return changed ? next : items;
+      return changed ? { ...old, nodes: next } : old;
     };
-    setNodes(fit);
+    const next = fit(boardRef.current);
+    if (next !== boardRef.current) update(next);
     // Loading dimensions is not an editing action. Keep undo/redo frames consistent.
     history.current = history.current.map(fit);
     future.current = future.current.map(fit);
+    if (fresh.current) fresh.current.before = fit(fresh.current.before);
   };
   /** Change what affects the size of a text, and the size with it. */
   const reshape = (items: SlideNodeType[], node: SlideNodeType, data: Partial<SlideItem>) => {
-    const next = { ...node.data, ...data };
-    const size = next.kind === 'text' && next.tight ? measureText(next, next.autoWidth ? undefined : boxOf(node).width) : null;
-    return size ? resizeInScene(items, node.id, size, data) : items.map(n => n.id === node.id ? { ...n, data: { ...n.data, ...data } } : n);
+    const next = { ...node, data: { ...node.data, ...data } };
+    const size = next.data.kind === 'text' && next.data.tight ? measureText(next.data, next.data.autoWidth ? undefined : boxOf(node).width) : null;
+    if (!size) return items.map(n => n.id === node.id ? next : n);
+    const all = framesOf(boardRef.current.scenes), scene = sceneAt(all, centerOf(boxOf(node)).x);
+    const grown = resizedText(next, size, items.filter(n => n.id !== node.id && sceneAt(all, centerOf(boxOf(n)).x) === scene).map(boxOf)), [fix] = keepInside([boxOf(grown)], [all[scene]]);
+    return items.map(n => n.id === node.id ? shift(grown, fix.x, fix.y) : n);
   };
   const updateSelected = (items: SlideNodeType[], data: Partial<SlideItem>) => items.filter(n => n.selected).reduce((all, chosen) => reshape(all, all.find(n => n.id === chosen.id)!, data), items);
-  const patch = (data: Partial<SlideItem>) => change(items => updateSelected(items, data));
+  const patch = (data: Partial<SlideItem>) => { checkpoint(); setItems(items => updateSelected(items, data)); };
   const setTextSize = (value: number, record = true) => {
     if (record) checkpoint();
-    apply(updateSelected(nodesRef.current, { fontSize: Math.max(12, Math.min(MAX_FONT, Math.round(value))) }));
+    setItems(items => updateSelected(items, { fontSize: Math.max(12, Math.min(MAX_FONT, Math.round(value))) }));
   };
-  const onlySelect = (items: SlideNodeType[], ids: Set<string>) => items.map(n => ({ ...n, selected: ids.has(n.id) }));
+  /** Bring an element that grew back to the screen of its scene. When the scene has to grow for that, it does. */
+  const tuck = (id: string, grow = false) => {
+    const node = boardRef.current.nodes.find(n => n.id === id), scene = at(), frame = framesOf(boardRef.current.scenes)[scene];
+    if (!node) return;
+    const [fix] = keepInside([boxOf(node)], [frame]), placed = shift(node, fix.x, fix.y), { height } = boxOf(node);
+    if (placed !== node) setItems(items => items.map(n => n.id === id ? placed : n));
+    if (grow && height > frame.height) { hold(() => update(fill(boardRef.current, scene, insideOf(boardRef.current, scene), [shift(placed, -centerOf(frame).x)]))); if (aim.current) look(); }
+  };
+  /** Go back to the whole scene, unless someone moved the panel by hand and can still see these elements. */
+  const reveal = (ids: Set<string>) => {
+    const box = boundsOf(boardRef.current.nodes.filter(n => ids.has(n.id)).map(boxOf)), area = seen(), size = screen();
+    const visible = box && box.x >= area.x && box.y >= area.y && box.x + box.width <= area.x + area.width && box.y + box.height <= area.y + area.height;
+    if (aim.current || !visible || view.current.zoom < wholeScene(framesOf(boardRef.current.scenes)[at()], size).zoom * .6) look();
+  };
 
-  /** Add elements together, keeping their arrangement: beside the current scene, in the empty one or at a point. */
-  const insert = (items: SlideNodeType[], options: { at?: Point; after?: Scene; edit?: boolean } = {}) => {
+  /** Add elements together, keeping their arrangement. */
+  const insert = (items: SlideNodeType[], { scene, point, edit: write = false }: Place = {}) => {
     if (!items.length) return;
-    const box = boundsOf(items.map(boxOf))!, empty = blankRef.current;
-    closeBlank();
-    const before = nodesRef.current, all = findScenes(before), scene = options.after || empty ? undefined : activeScene(all);
-    const group: SlideNodeType = { ...items[0], id: 'group', position: { x: box.x, y: box.y }, width: box.width, height: box.height };
-    const last = all[all.length - 1];
-    const placed = options.at ? [...before, { ...group, position: { x: options.at.x - box.width / 2, y: options.at.y - box.height / 2 } }]
-      : scene ? appendTo(before, scene, group)
-      : startScene(before, group, options.after ? { x: options.after.box.x + options.after.box.width + 1, y: centerOf(options.after.box).y } : empty?.at ?? (last && zoomedOut(all) ? { x: Infinity, y: centerOf(last.box).y } : all.length ? middle() : { x: 0, y: 0 }));
-    const { position } = placed.find(n => n.id === 'group')!;
-    const added = items.map(n => ({ ...n, position: { x: n.position.x - box.x + position.x, y: n.position.y - box.y + position.y } }));
-    change(() => onlySelect([...placed.filter(n => n.id !== 'group'), ...added], new Set(items.map(n => n.id))));
-    setTool('select'); setOverview(false); setEditing(options.edit ? items[0].id : null);
-    if (!options.at) reveal(items[0].id);
+    const old = boardRef.current, here = at(), asked = old.scenes.findIndex(s => s.id === scene), to = asked < 0 ? here : asked, ids = new Set(items.map(n => n.id));
+    // Something that took long to arrive does not take anyone away from what they are doing now.
+    const quiet = to !== here || !!editingRef.current;
+    let next: Board;
+    if (point) {
+      const frame = framesOf(old.scenes)[to], middle = centerOf(boundsOf(items.map(boxOf))!), moved = items.map(n => shift(n, centerOf(frame).x + point.x - middle.x, point.y - middle.y)), fix = keepInside(moved.map(boxOf), [frame]);
+      next = { ...old, nodes: [...old.nodes, ...moved.map((n, i) => shift(n, fix[i].x, fix[i].y))] };
+    } else next = place(old, to, items);
+    change(() => quiet ? next : { ...next, nodes: onlySelect(next.nodes, ids) });
+    if (quiet) { if (aim.current && !overview) look(); return; }
+    setTool('select'); setEditing(write ? items[0].id : null); reveal(ids);
   };
   const create = (data: Partial<SlideItem> & Pick<SlideItem, 'kind'>, width: number, height: number): SlideNodeType => ({ id: crypto.randomUUID(), type: 'slide', position: { x: 0, y: 0 }, width, height, style: { width, height }, data: { color: '#ffffff', background: 'transparent', fontSize: 24, ...data } });
   const textNode = (text = NEW_TEXT, fontSize = 88) => {
@@ -236,62 +266,96 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     const size = measureText(data) ?? { width: 620, height: 100 };
     return create(data, size.width, size.height);
   };
-  const fresh = useRef<{ id: string; width: number } | null>(null);
-  const addText = (at?: Point) => { const node = textNode(); fresh.current = { id: node.id, width: node.width! }; insert([node], { at: at && onLine(at), edit: true }); };
+  const addText = (to: Place = {}) => {
+    const node = textNode(), before = boardRef.current;
+    insert([node], { ...to, edit: true });
+    fresh.current = !to.point && isRow(boardRef.current, at()) ? { id: node.id, before } : null;
+  };
+  const write = (id: string, text: string) => {
+    const node = boardRef.current.nodes.find(n => n.id === id);
+    if (!node) return;
+    if (fresh.current?.id !== id) return setItems(items => reshape(items, node, { text }));
+    const data = { ...node.data, text }, size = measureText(data) ?? boxOf(node), { width, height } = size;
+    const next = place(fresh.current.before, at(), [{ ...node, data, width, height, style: { width, height } }], true);
+    hold(() => update({ ...next, nodes: onlySelect(next.nodes, new Set([id])) }));
+    if (aim.current) look(120);
+  };
   const edit = (id: string | null) => {
-    setEditing(id);
-    if (id || !editing) return;
-    const node = nodesRef.current.find(n => n.id === editing);
-    if (node && fresh.current?.id === editing) { apply(closeGap(nodesRef.current, editing, fresh.current.width - boxOf(node).width)); fresh.current = null; }
-    reveal(editing);
+    const was = editingRef.current; editingRef.current = id; setEditing(id);
+    if (id) { setTool('select'); return; }
+    const empty = was && boardRef.current.nodes.find(n => n.id === was && !n.data.text?.trim());
+    // A text without words cannot be seen, and would only get in the way.
+    if (empty && fresh.current?.id === was) { history.current.pop(); const { before } = fresh.current; hold(() => update({ ...before, nodes: onlySelect(before.nodes, new Set()) })); setHistoryVersion(v => v + 1); if (aim.current) look(); }
+    else if (empty) setItems(items => items.filter(n => n.id !== was));
+    else if (was) tuck(was, true);
+    fresh.current = null;
   };
   const caption = () => {
-    const target = nodesRef.current.find(n => n.selected);
+    const target = boardRef.current.nodes.find(n => n.selected);
     if (!target) return;
-    const box = boxOf(target), text = textNode('Título', 64), size = boxOf(text);
-    change(items => onlySelect([...items, { ...text, position: { x: box.x + (box.width - size.width) / 2, y: box.y - size.height - 36 } }], new Set([text.id])));
-    setEditing(text.id); reveal(text.id);
+    const text = textNode('Título', 64), size = boxOf(text), scene = at();
+    change(b => {
+      const inside = insideOf(b, scene), box = boxOf(inside.find(n => n.id === target.id)!), others = inside.filter(n => n.id !== target.id).map(boxOf), x = box.x + (box.width - size.width) / 2;
+      let y = box.y - size.height - 36;
+      // Above the titles that are already there.
+      for (const other of others.sort((a, b) => b.y - a.y)) if (touching({ ...size, x, y }, other)) y = other.y - size.height - 36;
+      // Close to the top of the screen, what gets the title goes down a little if nothing is in the way. Otherwise the scene grows.
+      const edge = framesOf(b.scenes)[scene].height / 2 - 30, down = Math.max(0, -edge - y), lower = { ...box, y: box.y + down };
+      const by = lower.y + lower.height <= edge && !others.some(o => touching(lower, o) && !touching(box, o)) ? down : 0;
+      const title = { ...text, position: { x, y: y + by } }, next = fill(b, scene, [...inside.map(n => n.id === target.id ? shift(n, 0, by) : n), title], [title]);
+      return { ...next, nodes: onlySelect(next.nodes, new Set([text.id])) };
+    });
+    setEditing(text.id); reveal(new Set([text.id]));
   };
-  const addMedia = async (kind: 'image' | 'video', src: string, name: string, source: File | string, storagePath?: string, at?: Point) => {
+  const mediaNode = async (kind: 'image' | 'video', src: string, name: string, source: File | string, storagePath?: string) => {
     const { data, ...box } = mediaBox(await mediaDimensions(kind, source));
-    const node = create({ kind, src, storagePath, name, ...data }, box.width, box.height);
-    if (mounted.current) insert([node], { at });
-    return node.id;
+    return create({ kind, src, storagePath, name, ...data }, box.width, box.height);
   };
-  const upload = async (files: FileList | File[] | null, at?: Point) => {
-    if (!files?.length || uploading) return;
-    setUploading(true);
-    const added: string[] = [];
+  /** One after the other, so that something added while a file is on its way waits for its turn. */
+  const queue = useRef(Promise.resolve());
+  const upload = (files: FileList | File[], to: Place = {}) => {
+    // A file takes a while to arrive, and it goes to the scene where it was added.
+    const list = Array.from(files), scene = to.scene ?? currentRef.current;
+    if (list.length) queue.current = queue.current.then(() => send(list, { ...to, scene }));
+  };
+  const send = async (list: File[], to: Place) => {
+    const added: SlideNodeType[] = [];
     try {
-      for (const file of Array.from(files)) {
+      for (const [i, file] of list.entries()) {
+        setUploading(list.length > 1 ? `Enviando ${i + 1} de ${list.length}…` : 'Enviando arquivo…');
         if (!/^(image\/(jpeg|png|webp|gif|avif)|video\/(mp4|webm|ogg|quicktime))$/.test(file.type)) { toast.error(`Formato não aceito: ${file.name}`); continue; }
         if (file.size > 50 * 1024 * 1024) { toast.error(`${file.name}: o limite é 50 MB por arquivo.`); continue; }
-        try { const media = await callbacks.current.onUpload(file); if (mounted.current) added.push(await addMedia(file.type.startsWith('image/') ? 'image' : 'video', media.src, file.name, file, media.storagePath, added.length ? undefined : at)); }
+        try { const media = await callbacks.current.onUpload(file); added.push(await mediaNode(file.type.startsWith('image/') ? 'image' : 'video', media.src, file.name, file, media.storagePath)); }
         catch (error) { const detail = error instanceof Error ? error.message : (error && typeof error === "object" && "message" in error ? String(error.message) : "Tente novamente."); toast.error(`Não foi possível enviar ${file.name}: ${detail}`); }
       }
-      if (mounted.current && added.length > 1) apply(onlySelect(nodesRef.current, new Set(added)));
-    } finally { if (mounted.current) setUploading(false); }
+      // All of them together, so that what is on screen moves only once.
+      if (mounted.current) insert(arranged(added, added.length > 3 ? 'grid' : 'row'), to);
+    } finally { if (mounted.current) setUploading(''); }
   };
-  const copies = (items: SlideNodeType[]) => cleanNodes(items).map(n => ({ ...n, id: crypto.randomUUID() }));
-  const remove = () => { if (!nodesRef.current.some(n => n.selected)) return; change(ns => ns.filter(n => !n.selected)); setEditing(null); };
-  const duplicate = () => insert(copies(nodesRef.current.filter(n => n.selected)));
-  const layer = (to: 'front' | 'back') => change(ns => ns.map(n => n.selected ? { ...n, zIndex: to === 'front' ? Math.max(0, ...ns.map(i => i.zIndex || 0)) + 1 : Math.min(0, ...ns.map(i => i.zIndex || 0)) - 1 } : n));
-  const arrange = (mode: 'row' | 'column' | 'grid' | 'separate') => {
-    const ids = new Set(nodesRef.current.filter(n => n.selected).map(n => n.id)), [first] = [...ids];
-    change(ns => mode === 'grid' ? gridNodes(ns) : mode === 'separate' ? separate(ns, ids) : lineUp(ns, ids, mode === 'row' ? 'x' : 'y'));
-    if (mode === 'separate') seeAll(); else reveal(first);
+  const remove = () => { const ids = new Set(boardRef.current.nodes.filter(n => n.selected).map(n => n.id)); if (!ids.size) return; change(b => without(b, ids)); setEditing(null); if (aim.current && !overview) look(); };
+  const duplicate = () => insert(copies(boardRef.current.nodes.filter(n => n.selected)));
+  const layer = (to: 'front' | 'back') => change(b => ({ ...b, nodes: b.nodes.map(n => n.selected ? { ...n, zIndex: to === 'front' ? Math.max(0, ...b.nodes.map(i => i.zIndex || 0)) + 1 : Math.min(0, ...b.nodes.map(i => i.zIndex || 0)) - 1 } : n) }));
+  const arrange = (mode: Arrangement | 'separate') => {
+    const ids = new Set(boardRef.current.nodes.filter(n => n.selected).map(n => n.id));
+    change(b => mode === 'separate' ? separate(b, ids) : arrangeIn(b, ids, mode));
+    if (mode === 'separate') deselect();
+    if (aim.current || mode === 'separate') look();
   };
-  /** Change the scenes and go to the one with this element. */
-  const rearrange = (fn: (items: SlideNodeType[]) => SlideNodeType[], id: string | undefined) => { closeBlank(); setEditing(null); setOverview(false); change(items => onlySelect(fn(items), new Set())); if (id) reveal(id); };
-  const idIn = (i: number) => [...(findScenes(nodesRef.current)[i]?.ids ?? [])][0];
+  /** After a change in the order or in the number of scenes, all of them or the current one are in sight. */
+  const settled = () => { setEditing(null); if (overview) seeAll(); else look(); };
   const sceneActions = {
-    go, add: newScene, move,
-    seeAll: () => overview ? go(step) : seeAll(),
-    tidy: () => { closeBlank(); change(lineUpScenes); seeAll(); },
-    reorder: (from: number, to: number) => rearrange(items => reorderScenes(items, from, to), idIn(from)),
-    join: (i: number) => rearrange(items => joinNext(items, i), idIn(i)),
-    duplicate: (i: number) => { const scene = findScenes(nodesRef.current)[i]; if (scene) insert(copies(nodesRef.current.filter(n => scene.ids.has(n.id))), { after: scene }); },
-    remove: (i: number) => rearrange(items => withoutScene(items, i), idIn(i + 1) ?? idIn(i - 1)),
+    go, seeAll: () => overview ? look() : seeAll(),
+    add: (after: number) => { const scene = newScene(); change(b => addScene(b, after + 1, scene)); go(after + 1); },
+    reorder: (from: number, to: number) => { const { id } = boardRef.current.scenes[from]; deselect(); change(b => moveScene(b, from, to)); choose(id); settled(); },
+    duplicate: (i: number) => { change(b => duplicateScene(b, i)); go(i + 1); },
+    join: (i: number) => { deselect(); change(b => joinNext(b, i)); choose(boardRef.current.scenes[i].id); settled(); },
+    remove: (i: number) => {
+      const here = at(), full = contentsOf(boardRef.current)[i].length > 0;
+      deselect();
+      change(b => { const next = removeScene(b, i); if (here === i) choose(next.scenes[Math.min(i, next.scenes.length - 1)].id); return next; });
+      settled();
+      if (full) setDeleted({ scene: i + 1 });
+    },
   };
 
   // --- Saving
@@ -301,7 +365,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       while (saved.current !== latest.current) {
         const value = latest.current;
         const next: Snapshot = JSON.parse(value);
-        next.data.viewport = view.current;
+        next.data.viewport = view.current; next.data.last = currentRef.current;
         if (mounted.current) setStatus('Salvando…');
         try {
           const ok = await callbacks.current.onSave(next.title.trim() || 'Sem título', next.data);
@@ -319,8 +383,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const flushRef = useRef(flush); flushRef.current = flush;
   useEffect(() => {
     if (serialized === saved.current) return;
-    setStatus('Alterações pendentes');
-    try { const draft: Snapshot = JSON.parse(serialized); draft.data.viewport = view.current; localStorage.setItem(cacheKey, JSON.stringify({ ...draft, at: Date.now() })); } catch { /* beforeunload still guards cloud failures. */ }
+    setStatus('Salvando…');
+    try { const draft: Snapshot = JSON.parse(serialized); draft.data.viewport = view.current; draft.data.last = currentRef.current; localStorage.setItem(cacheKey, JSON.stringify({ ...draft, at: Date.now() })); } catch { /* beforeunload still guards cloud failures. */ }
     const timer = window.setTimeout(() => void flushRef.current(), 900);
     return () => clearTimeout(timer);
   }, [serialized, cacheKey]);
@@ -331,26 +395,42 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     return () => { mounted.current = false; window.removeEventListener('beforeunload', warn); void flushRef.current(); };
   }, []);
   useEffect(() => {
+    if (!deleted) return;
+    const timer = window.setTimeout(() => setDeleted(null), 7000);
+    return () => clearTimeout(timer);
+  }, [deleted]);
+  useEffect(() => {
     if (!fullscreen) return;
     const before = document.body.style.overflow; document.body.style.overflow = 'hidden';
     return () => { document.body.style.overflow = before; };
   }, [fullscreen]);
 
   // --- Presenting
-  const present = () => {
-    closeBlank(); setEditing(null); setTool('hand'); setPresenting(true); setStep(0); setOverview(false);
-    apply(nodesRef.current.map(n => ({ ...n, selected: false })));
-    void document.documentElement.requestFullscreen?.().catch(() => undefined);
-    const first = findScenes(nodesRef.current)[0];
-    if (first) requestAnimationFrame(() => fly(first.box, 0, CLOSE_UP));
+  /** Show a scene to the audience. */
+  const show = (to: number, ms = duration) => {
+    const last = slidesOf(boardRef.current).length - 1, next = Math.max(0, Math.min(last, to));
+    if (last < 0) return;
+    setStep(next); setOverview(false); setWandering(false); closeUp.current = null;
+    fly(size => cameraFor(slidesOf(boardRef.current)[next].box, size), ms);
   };
-  const back = useRef<{ box: Box; until: number } | null>(null);
+  const present = () => {
+    deselect(); setTool('hand'); setPresenting(true); setStep(0); setOverview(false);
+    void document.documentElement.requestFullscreen?.().catch(() => undefined);
+    requestAnimationFrame(() => show(0, 0));
+  };
   const leave = () => {
-    // Back to the scale used for editing, where all scenes have the same one, once the panel has its size back.
-    const scene = findScenes(nodesRef.current)[step]; if (scene && !overview) { fly(scene.box, 0); back.current = { box: scene.box, until: performance.now() + 1500 }; }
-    setPresenting(false); setTool('select'); setOverview(false); if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    // Back to editing the scene that was being shown.
+    const slide = slides[step]; if (slide) choose(boardRef.current.scenes[slide.scene].id);
+    setPresenting(false); setTool('select'); if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    look(0);
   };
   const leaveRef = useRef(leave); leaveRef.current = leave;
+  useEffect(() => {
+    // Zooming waits for the camera to arrive, instead of stopping it between two scenes.
+    const wait = (e: WheelEvent) => { if (flight.current && performance.now() < flight.current.until) { e.preventDefault(); e.stopPropagation(); } };
+    const area = stage.current; area?.addEventListener('wheel', wait, { capture: true, passive: false });
+    return () => area?.removeEventListener('wheel', wait, { capture: true });
+  }, []);
   useEffect(() => {
     if (!presenting) return;
     let entered = !!document.fullscreenElement, timer = 0, last = '';
@@ -362,27 +442,20 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       setIdle(false); setCorner(e.clientX > window.innerWidth - 200 && e.clientY > window.innerHeight - 90);
       clearTimeout(timer); timer = window.setTimeout(() => setIdle(true), 1200);
     };
-    // Zooming waits for the camera to arrive, instead of stopping it between two scenes.
-    const wait = (e: WheelEvent) => { if (flight.current && performance.now() < flight.current.until) { e.preventDefault(); e.stopPropagation(); } };
-    const area = stage.current; area?.addEventListener('wheel', wait, { capture: true, passive: false });
     setIdle(true); setCorner(false); document.body.classList.add('slides-presenting');
     document.addEventListener('fullscreenchange', screenChange); window.addEventListener('pointermove', awake);
-    return () => { clearTimeout(timer); setIdle(false); area?.removeEventListener('wheel', wait, { capture: true }); document.body.classList.remove('slides-presenting'); document.removeEventListener('fullscreenchange', screenChange); window.removeEventListener('pointermove', awake); };
+    return () => { clearTimeout(timer); setIdle(false); document.body.classList.remove('slides-presenting'); document.removeEventListener('fullscreenchange', screenChange); window.removeEventListener('pointermove', awake); };
   }, [presenting]);
+  const here = useMemo(() => presenting ? slides[step]?.ids : new Set(contents[index].map(n => n.id)), [presenting, slides, step, contents, index]), hereRef = useRef(here); hereRef.current = here;
   useEffect(() => {
-    if (!presenting) return;
-    const ids = scenes[step]?.ids;
-    stage.current?.querySelectorAll('video').forEach(video => { if (!ids?.has(video.closest('.react-flow__node')?.getAttribute('data-id') ?? '')) video.pause(); });
     // Only a change of scene stops a video, not an edit.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [presenting, step]);
-  // Keep the same thing in the middle when the space available changes.
-  const resized = useRef((_size: { width: number; height: number }, _old: { width: number; height: number }) => {});
+    stage.current?.querySelectorAll('video').forEach(video => { if (!hereRef.current?.has(video.closest('.react-flow__node')?.getAttribute('data-id') ?? '')) video.pause(); });
+  }, [presenting, step, current]);
+  // Keep the same thing in sight when the space available changes.
+  const resized = useRef((_size: Stage, _old: Stage) => {});
   resized.current = (size, old) => {
-    if (presenting && !moved.current) { if (overview) seeAll(); else go(step, 0); return; }
-    if (!presenting && back.current && performance.now() < back.current.until) return fly(back.current.box, 0);
-    if (flight.current && performance.now() < flight.current.until) return fly(flight.current.box, 400, flight.current.closest);
-    const v = view.current, scale = (s: typeof size) => Math.min(s.width / 1920, s.height / 1080), zoom = Math.min(5, Math.max(.02, v.zoom * scale(size) / scale(old)));
+    if (aim.current) return fly(aim.current, 0);
+    const v = view.current, scale = (s: Stage) => Math.min(s.width / 1920, s.height / 1080), zoom = Math.min(5, Math.max(.005, v.zoom * scale(size) / scale(old)));
     void flow.setViewport({ x: size.width / 2 - (old.width / 2 - v.x) / v.zoom * zoom, y: size.height / 2 - (old.height / 2 - v.y) / v.zoom * zoom, zoom });
   };
   useEffect(() => {
@@ -393,41 +466,38 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     observer.observe(target);
     return () => observer.disconnect();
   }, []);
-  /** Open on the scene that was last seen, at the right size for this screen. */
-  const openAt = () => {
-    const all = findScenes(nodesRef.current), at = initial.data === row.data ? middle() : { x: -Infinity, y: 0 };
-    if (all.length) fly(all.reduce((best, s) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(best.box).x - at.x) ? s : best).box, 0);
-  };
-  const swipe = useRef<Viewport | null>(null);
+  const swipe = useRef<{ from: Viewport; aim: Aim | null } | null>(null);
   /** After a gesture while presenting. Only a drag to the side of a whole scene changes the scene; anything else stays as it was left. */
   const settle = (from: Viewport, to: Viewport, e: Event) => {
-    const all = findScenes(nodesRef.current), scene = all[step], dx = to.x - from.x, dy = to.y - from.y;
-    if (dx || dy || from.zoom !== to.zoom) moved.current = true;
-    if (!scene || (from.zoom !== to.zoom && (e.type === 'wheel' || !flight.current))) { flight.current = null; return; }
+    const slide = slides[step], dx = to.x - from.x, dy = to.y - from.y;
+    if (!slide || (from.zoom !== to.zoom && (e.type === 'wheel' || !flight.current))) { flight.current = null; return; }
     // On the way to a scene the zoom is still changing, but it counts as being there.
-    const closer = to.zoom / cameraFor(scene.box, screen(), CLOSE_UP).zoom, whole = flight.current ? !closeUp.current : closer < 1.005 && closer > .9;
+    const closer = to.zoom / cameraFor(slide.box, screen()).zoom, whole = flight.current ? !closeUp.current : closer < 1.005 && closer > .9;
     // There is no button to leave, and a phone has no Esc key: a finger dragged down leaves.
     if ('changedTouches' in e && closer < 1.05 && dy > 110 && dy > 2 * Math.abs(dx)) return leave();
     if (!overview && whole && Math.abs(dx) >= 50 && Math.abs(dx) >= Math.abs(dy)) {
-      const at = middle(to), nearest = all.reduce((best, s, i) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(all[best].box).x - at.x) ? i : best, step);
+      const { x } = centerOf(seen()), nearest = slides.reduce((best, s, i) => Math.abs(centerOf(s.box).x - x) < Math.abs(centerOf(slides[best].box).x - x) ? i : best, step);
       const next = dx < 0 ? Math.max(nearest, step + 1) : Math.min(nearest, step - 1);
-      if (all[next]) return go(next, 450);
+      if (slides[next]) return show(next, 450);
     }
     resume();
   };
   const clickScene = (e: { clientX: number; clientY: number; detail: number }, id?: string) => {
-    const all = findScenes(nodesRef.current), at = point(e);
-    const to = id ? all.findIndex(s => s.ids.has(id)) : overview ? all.reduce((best, s, i) => Math.abs(centerOf(s.box).x - at.x) < Math.abs(centerOf(all[best].box).x - at.x) ? i : best, 0) : step;
-    if (overview || to !== step) return go(to);
-    if (step < all.length - 1) return move(1);
+    const { x } = point(e), nearest = () => slides.reduce((best, s, i) => Math.abs(centerOf(s.box).x - x) < Math.abs(centerOf(slides[best].box).x - x) ? i : best, 0);
+    const to = id && !shown?.has(id) ? shown ? step : slides.findIndex(s => s.ids.has(id)) : overview ? nearest() : step;
+    if (overview || to !== step) return show(to);
+    if (step < slides.length - 1) return show(step + 1);
     // Nothing comes after the last scene, so a click leaves the view alone, except to finish a trip that the press stopped.
-    if (all.length > 1 || nodesRef.current.length < 2) return resume();
+    if (slides.length > 1 || nodes.length < 2) return resume();
     // With everything in a single scene, clicking shows one element up close and clicking again goes back.
-    if (moved.current || e.detail > 1) return resume();
-    const node = id && closeUp.current !== id ? nodesRef.current.find(n => n.id === id) : undefined;
-    if (node) { closeUp.current = node.id; fly(boxOf(node), duration, CLOSE_UP); } else if (closeUp.current) go(step); else resume();
+    if (!aim.current || e.detail > 1) return resume();
+    const node = id && closeUp.current !== id ? nodes.find(n => n.id === id) : undefined;
+    if (node) { closeUp.current = node.id; fly(size => cameraFor(boxOf(node), size)); } else if (closeUp.current) show(step); else resume();
   };
 
+  // --- Keyboard and clipboard
+  const drawing = tool === 'pencil';
+  const toggleDrawing = () => { sketch.current = null; if (!drawing) deselect(); setTool(t => t === 'pencil' ? (presenting ? 'hand' : 'select') : 'pencil'); };
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (typing(e.target)) return;
@@ -435,62 +505,83 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       // Zooms the slide and not the page, which would bring the scene back to its place.
       if (presenting && !e.altKey && ['+', '=', '-', '_'].includes(e.key)) {
         e.preventDefault(); if (flight.current && performance.now() < flight.current.until) return;
-        flight.current = null; moved.current = true; void (e.key === '+' || e.key === '=' ? flow.zoomIn : flow.zoomOut)({ duration: duration / 4 }); return;
+        flight.current = null; aim.current = null; setWandering(true); void (e.key === '+' || e.key === '=' ? flow.zoomIn : flow.zoomOut)({ duration: duration / 4 }); return;
       }
+      /** With the keyboard on a thumbnail and nothing selected, the shortcuts are for the scene. */
+      const onScene = !presenting && !selection.length && e.target instanceof Element && !!e.target.closest('.scene-list');
       if (command) {
         if (letter === 's') { e.preventDefault(); void flushRef.current(); }
         else if (letter === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); }
-        else if (!presenting && letter === 'd') { e.preventDefault(); duplicate(); }
-        else if (!presenting && letter === 'a') { e.preventDefault(); apply(nodesRef.current.map(n => ({ ...n, selected: true }))); }
+        else if (letter === 'y') { e.preventDefault(); redo(); }
+        else if (!presenting && letter === 'd') { e.preventDefault(); if (onScene) sceneActions.duplicate(index); else duplicate(); }
+        else if (!presenting && letter === 'a') { e.preventDefault(); selectAll(); }
         return;
       }
-      if (e.altKey) return;
+      // The keys that move a slider are its own.
+      if (e.altKey || (e.target instanceof HTMLInputElement && /^(Arrow|Home|End|Page)/.test(e.key))) return;
       const button = e.target instanceof Element && !!e.target.closest('button') && (e.key === 'Enter' || e.key === ' ');
       if (e.key === 'Escape') {
         if (drawing) toggleDrawing();
         else if (presenting) leave();
-        else if (blank) go(scenes.length - 1);
-        else if (selection.length) apply(nodesRef.current.map(n => ({ ...n, selected: false })));
+        else if (overview) look();
+        else if (selection.length) deselect();
         else setEditingFullscreen(false);
-        setEditing(null); return;
+        return;
       }
       if (button) return;
       if (letter === 'p') { toggleDrawing(); return; }
-      if (letter === '0') { if (overview) go(Math.max(0, step)); else seeAll(); return; }
-      if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); go(e.key === 'Home' ? 0 : scenes.length - 1); return; }
+      if (letter === '0') { if (!overview) { if (presenting || scenes.length > 1) seeAll(); } else if (presenting) show(step); else look(); return; }
       const forward = ['PageDown', 'ArrowRight', 'ArrowDown'].includes(e.key), back = ['PageUp', 'ArrowLeft', 'ArrowUp'].includes(e.key);
-      if (presenting) { if (forward || e.key === ' ' || e.key === 'Enter') { e.preventDefault(); move(1); } else if (back || e.key === 'Backspace') { e.preventDefault(); move(-1); } return; }
-      if (selection.length && e.key.startsWith('Arrow')) {
+      if (presenting) {
+        if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); show(e.key === 'Home' ? 0 : slides.length - 1); }
+        else if (forward || e.key === ' ' || e.key === 'Enter') { e.preventDefault(); show(overview ? step : step + 1); }
+        else if (back || e.key === 'Backspace') { e.preventDefault(); show(overview ? step : step - 1); }
+        return;
+      }
+      if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); go(e.key === 'Home' ? 0 : scenes.length - 1); }
+      else if (selection.length && e.key.startsWith('Arrow')) {
         e.preventDefault(); if (!e.repeat) checkpoint();
         const by = (e.shiftKey ? 40 : 4) * (forward ? 1 : -1), axis = e.key === 'ArrowLeft' || e.key === 'ArrowRight' ? 'x' : 'y';
-        apply(nodesRef.current.map(n => n.selected ? { ...n, position: { ...n.position, [axis]: n.position[axis] + by } } : n));
-      } else if (forward || back) { e.preventDefault(); move(forward ? 1 : -1); }
-      else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); remove(); }
-      else if (e.key === 'Enter' && selection.length === 1 && selection[0].data.kind === 'text') { e.preventDefault(); checkpoint(); setEditing(selection[0].id); }
+        const moved = selection.map(n => shift(n, axis === 'x' ? by : 0, axis === 'y' ? by : 0)), fix = keepInside(moved.map(boxOf), frames), places = new Map(moved.map((n, i) => [n.id, shift(n, fix[i].x, fix[i].y).position]));
+        setItems(items => items.map(n => places.has(n.id) ? { ...n, position: places.get(n.id)! } : n));
+      } else if (forward || back) { e.preventDefault(); go(index + (forward ? 1 : -1)); }
+      else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); if (onScene) sceneActions.remove(index); else remove(); }
+      else if (e.key === 'Enter' && selection.length === 1 && selection[0].data.kind === 'text') { e.preventDefault(); checkpoint(); edit(selection[0].id); }
       else if (letter === 't') { e.preventDefault(); addText(); }
       else if (letter === 'v') setTool('select');
       else if (letter === 'h') setTool('hand');
-      else if (letter === 'n') newScene();
+      else if (letter === 'n') sceneActions.add(index);
       else if (e.key === ' ') e.preventDefault();
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   });
+  const selectAll = () => { const ids = new Set(contentsOf(boardRef.current)[at()].map(n => n.id)); setItems(items => onlySelect(items, ids)); };
   useEffect(() => {
     const copy = (e: ClipboardEvent) => {
-      const chosen = nodesRef.current.filter(n => n.selected);
+      const chosen = boardRef.current.nodes.filter(n => n.selected);
       if (presenting || typing(e.target) || !chosen.length || !e.clipboardData) return;
       e.preventDefault();
-      e.clipboardData.setData(COPY_TYPE, JSON.stringify(cleanNodes(chosen)));
+      const { x } = centerOf(framesOf(boardRef.current.scenes)[at()]);
+      e.clipboardData.setData(COPY_TYPE, JSON.stringify({ scene: currentRef.current, nodes: cleanNodes(chosen).map(n => shift(n, -x)) }));
       e.clipboardData.setData('text/plain', chosen.map(n => n.data.text).filter(Boolean).join('\n'));
       if (e.type === 'cut') remove();
+    };
+    const pasteCopy = (json: string) => {
+      const copied: { scene: string; nodes: SlideNodeType[] } = JSON.parse(json), items = copies(copied.nodes), scene = at(), here = insideOf(boardRef.current, scene).map(boxOf);
+      const free = !items.map(boxOf).some(a => here.some(b => touching(a, b)));
+      // In another scene, the same place as before, if there is nothing there.
+      if (copied.scene === currentRef.current || !free) return insert(items);
+      const ids = new Set(items.map(n => n.id)), frame = framesOf(boardRef.current.scenes)[scene], fix = keepInside(items.map(boxOf), [{ ...frame, x: -frame.width / 2 }]);
+      change(b => { const next = fill(b, scene, [...insideOf(b, scene), ...items.map((n, i) => shift(n, fix[i].x, fix[i].y))]); return { ...next, nodes: onlySelect(next.nodes, ids) }; });
+      setTool('select'); reveal(ids);
     };
     const paste = (e: ClipboardEvent) => {
       if (presenting || typing(e.target) || !e.clipboardData) return;
       const copied = e.clipboardData.getData(COPY_TYPE), text = e.clipboardData.getData('text/plain').trim(), files = Array.from(e.clipboardData.files);
       if (!copied && !files.length && !text) return;
       e.preventDefault();
-      if (copied) { try { insert(copies(JSON.parse(copied))); } catch { toast.error('Não foi possível colar.'); } }
-      else if (files.length) void upload(files);
+      if (copied) { try { pasteCopy(copied); } catch { toast.error('Não foi possível colar.'); } }
+      else if (files.length) upload(files);
       else insert([textNode(text.slice(0, 5000), text.length > 120 ? 44 : 88)]);
     };
     window.addEventListener('copy', copy); window.addEventListener('cut', copy); window.addEventListener('paste', paste);
@@ -499,90 +590,150 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
 
   // --- Pointer
   const point = (e: { clientX: number; clientY: number }) => flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
-  /** Close to the center line of the scenes counts as on it. */
-  const onLine = (p: Point): Point => { const line = lineAt(findScenes(nodesRef.current), p.y)[0], y = line ? centerOf(line.box).y : p.y; return Math.abs(y - p.y) < 40 / flow.getZoom() ? { x: p.x, y } : p; };
+  /** The scene at this place of the panel, and where in it. Close to its middle counts as the middle. */
+  const spot = (e: { clientX: number; clientY: number }): Required<Pick<Place, 'scene' | 'point'>> => {
+    const { x, y } = point(e), all = framesOf(boardRef.current.scenes), frame = all[sceneAt(all, x)], near = 30 / flow.getZoom(), middle = (v: number) => Math.abs(v) < near ? 0 : v;
+    return { scene: frame.id, point: { x: middle(x - centerOf(frame).x), y: middle(y) } };
+  };
+  /** The scene of the thumbnail under the pointer. The panel says it gives React events, but gives the ones of the browser. */
+  const tileAt = (e: object) => {
+    const at = 'touches' in e ? (e as TouchEvent).touches[0] ?? (e as TouchEvent).changedTouches[0] : e as MouseEvent, tile = at && document.elementFromPoint?.(at.clientX, at.clientY)?.closest<HTMLElement>('[data-scene]');
+    return tile ? Number(tile.dataset.scene) : null;
+  };
+  const hovering = useRef<{ scene: number | null; timer: number }>({ scene: null, timer: 0 });
+  /** What is being dragged can go to a scene when it stops for a moment on its thumbnail. Just passing by does nothing. */
+  const hover = (scene: number | null) => {
+    if (hovering.current.scene === scene) return;
+    clearTimeout(hovering.current.timer); setDropAt(null);
+    hovering.current = { scene, timer: scene === null || scene === at() ? 0 : window.setTimeout(() => setDropAt(scene), 200) };
+  };
   const inkRef = useRef<Point[]>([]);
-  const drawing = tool === 'pencil';
   const finishInk = () => {
     const stroke = inkRef.current; inkRef.current = []; setInk([]);
     if (!stroke.length) return;
-    const old = sketch.current, previous = old && nodesRef.current.find(n => n.id === old.id);
+    const old = sketch.current, items = boardRef.current.nodes, previous = old && items.find(n => n.id === old.id);
     const near = previous && old.color === penColor && old.width === penWidth && stroke.some(p => { const b = boxOf(previous); return p.x > b.x - 50 && p.x < b.x + b.width + 50 && p.y > b.y - 50 && p.y < b.y + b.height + 50; });
     const strokes = near ? [...old.strokes, stroke] : [stroke], node = drawingNode(strokes, penColor, penWidth);
     if (near) node.id = old.id;
-    sketch.current = { id: node.id, strokes, color: penColor, width: penWidth };
-    change(ns => near ? ns.map(n => n.id === node.id ? { ...node, zIndex: n.zIndex } : n) : [...ns, node]);
+    // It stays where it was drawn, even over the edge of the scene, but always is part of one.
+    const all = framesOf(boardRef.current.scenes), scene = presenting ? slides[step]?.scene ?? 0 : sceneAt(all, centerOf(boxOf(node)).x), [fix] = keepInside([boxOf(node)], [all[scene]], false), placed = shift(node, fix.x, fix.y);
+    if (!presenting) choose(all[scene].id);
+    sketch.current = { id: node.id, strokes: fix.x || fix.y ? strokes.map(line => line.map(p => ({ x: p.x + fix.x, y: p.y + fix.y }))) : strokes, color: penColor, width: penWidth };
+    checkpoint();
+    setItems(list => near ? list.map(n => n.id === node.id ? { ...placed, zIndex: n.zIndex } : n) : [...list, placed]);
   };
-  const toggleDrawing = () => { sketch.current = null; if (!drawing) deselect(); setTool(t => t === 'pencil' ? (presenting ? 'hand' : 'select') : 'pencil'); };
   const onNodesChange = useCallback((changes: NodeChange<SlideNodeType>[]) => {
     if (changes.some(c => c.type === 'position' || c.type === 'dimensions')) repaint();
-    const moves = changes.flatMap(c => c.type === 'position' && c.position && c.dragging !== undefined ? [c] : []);
+    const byId = new Map(boardRef.current.nodes.map(n => [n.id, n])), moves = changes.flatMap(c => c.type === 'position' && c.position && c.dragging !== undefined && byId.has(c.id) ? [c] : []);
     if (moves.length) {
-      const items = nodesRef.current, ids = new Map(moves.map(m => [m.id, m.position!]));
-      const box = boundsOf(items.filter(n => ids.has(n.id)).map(n => ({ ...boxOf(n), ...ids.get(n.id)! })));
-      if (box) {
-        const { x, y, zoom } = flow.getViewport(), size = screen(), seen = { x: -x / zoom, y: -y / zoom, width: size.width / zoom, height: size.height / zoom };
-        const others = items.filter(n => !ids.has(n.id));
-        const visible = others.map(boxOf).filter(b => b.x < seen.x + seen.width && b.x + b.width > seen.x && b.y < seen.y + seen.height && b.y + b.height > seen.y);
-        const lines = findScenes(others).map(s => ({ x: s.box.x, width: s.box.width, y: centerOf(s.box).y, height: 0 }));
-        const snapped = snapBox(box, [...visible, ...lines], 7 / zoom);
-        moves.forEach(m => { m.position = { x: m.position!.x + snapped.delta.x, y: m.position!.y + snapped.delta.y }; });
-        setGuides(moves[0].dragging ? snapped.guides : []);
-      }
+      const all = framesOf(boardRef.current.scenes), boxes = moves.map(m => ({ ...boxOf(byId.get(m.id)!), ...m.position! })), box = boundsOf(boxes)!, scene = sceneAt(all, centerOf(box).x), ids = new Set(moves.map(m => m.id));
+      const snapped = snapBox(box, [...contentsOf(boardRef.current)[scene].filter(n => !ids.has(n.id)).map(boxOf), all[scene]], 7 / flow.getZoom());
+      // It goes with the pointer inside the scenes that can be seen, and stops at their edges.
+      const placed = boxes.map(b => ({ ...b, x: b.x + snapped.delta.x, y: b.y + snapped.delta.y })), fix = keepInside(placed, all.filter((f, i) => i === at() || share(f) > .3));
+      moves.forEach((m, i) => { m.position = { x: placed[i].x + fix[i].x, y: placed[i].y + fix[i].y }; });
+      setGuides(moves[0].dragging ? snapped.guides : []);
     }
-    setNodes(ns => applyNodeChanges(changes, ns));
+    setItems(items => applyNodeChanges(changes, items));
+    for (const c of changes) if (c.type === 'dimensions' && c.resizing === false) tuck(c.id);
+    // Everything it uses is kept in references, so it never has to change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flow]);
+  const startDrag = (item?: SlideNodeType) => { checkpoint(); if (item) { const all = framesOf(boardRef.current.scenes); choose(all[sceneAt(all, centerOf(boxOf(item)).x)].id); } };
+  /** Elements left on a thumbnail go to that scene. */
+  const endDrag = (items: SlideNodeType[]) => {
+    const to = dropAt, before = history.current[history.current.length - 1], ids = new Set(items.map(n => n.id));
+    hover(null); setGuides([]);
+    if (to === null || !before) return;
+    const next = place(without(before, ids), to, before.nodes.filter(n => ids.has(n.id)));
+    update({ ...next, nodes: onlySelect(next.nodes, ids) }); choose(next.scenes[to].id); look();
+  };
+  // Holding space moves the panel, even over the elements.
+  const spaceHeld = useKeyPress('Space');
+  const width = useStore(s => s.width), height = useStore(s => s.height), close = useStore(s => s.transform[2] > wholeScene(frames[index], s, covered(s)).zoom * .8);
+  /** The elements to look at: the other scenes fade while one of them is in front of the camera. */
+  const shown = overview || (presenting ? wandering : !close) ? undefined : here;
+  /** Far enough to see all the scenes, and not so far that they get lost. */
+  const farthest = width && height ? Math.min(cameraFor(boundsOf(frames)!, { width, height }).zoom * .8, wholeScene(frames[index], { width, height }).zoom * .4) : .005;
+  const extent = useMemo((): CoordinateExtent => { const { x, y, width: w, height: h } = boundsOf(frames)!; return [[x - 2400, y - 2400], [x + w + 2400, y + h + 2400]]; }, [frames]);
+  const background = initial.data.background || '#000000';
 
-  const editor = <div className={`slides-editor ${fullscreen ? 'is-fullscreen' : ''} ${presenting ? 'is-presenting' : ''} ${presenting && idle && !drawing ? 'is-idle' : ''}`} data-testid="slides-editor">
+  const editor = <div className={`slides-editor ${fullscreen ? 'is-fullscreen' : ''} ${presenting ? 'is-presenting' : ''} ${presenting && idle && !drawing ? 'is-idle' : ''}`} data-testid="slides-editor"
+    onDragOver={e => { if (!presenting) e.preventDefault(); }}
+    onDrop={e => {
+      if (presenting) return;
+      e.preventDefault();
+      // On a thumbnail, it goes to that scene. Anywhere else around the panel, to the one being edited.
+      const tile = tileAt(e), to = tile !== null ? { scene: scenes[tile].id } : stage.current?.contains(e.target as Element) ? spot(e) : {};
+      if (e.dataTransfer.files.length && to.scene) { choose(to.scene); if (tile !== null) look(); }
+      upload(e.dataTransfer.files, to);
+    }}>
     {!presenting && <header className="slides-header">
-      <IconButton label="Voltar aos slides" disabled={uploading} onClick={async () => { if (await flush()) onBack(); }}><ArrowLeft /></IconButton>
+      <IconButton label="Voltar aos slides" disabled={!!uploading} onClick={async () => { if (await flush()) onBack(); }}><ArrowLeft /></IconButton>
       <input aria-label="Título da apresentação" maxLength={140} value={title} onChange={e => setTitle(e.target.value)} className="min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none" />
-      <span role="status" className="slides-save-status text-xs text-muted-foreground">{uploading ? 'Enviando arquivo…' : status}</span>
+      <span role="status" className="slides-save-status text-xs text-muted-foreground">{uploading || status}</span>
       <IconButton label="Salvar agora" onClick={() => void flush()}><Save /></IconButton>
       <IconButton label="Desfazer" disabled={!history.current.length} onClick={undo}><Undo2 /></IconButton>
       <IconButton label="Refazer" disabled={!future.current.length} onClick={redo}><Redo2 /></IconButton>
       <IconButton label={editingFullscreen ? 'Sair da edição em tela cheia' : 'Editar em tela cheia'} onClick={() => setEditingFullscreen(v => !v)}>{editingFullscreen ? <Minimize2 /> : <Maximize2 />}</IconButton>
       <button type="button" className="slides-present silver-button" disabled={!nodes.length} onClick={present}><Play />Apresentar</button>
     </header>}
-    {!presenting && <div className="slides-quickbar" role="toolbar" aria-label="Adicionar ao slide">
-      <IconButton label="Selecionar e mover objetos (V)" active={tool === 'select'} onClick={() => setTool('select')}><MousePointer2 /></IconButton>
-      <IconButton label="Mover painel (H)" active={tool === 'hand'} onClick={() => setTool('hand')}><Hand /></IconButton>
-      <span className="slides-toolbar-divider" aria-hidden="true" />
-      <button type="button" title="Texto (T)" onClick={() => addText()}><Type />Texto</button>
-      <button type="button" disabled={uploading} onClick={() => imageInput.current?.click()}><ImagePlus />Imagem</button>
-      <button type="button" disabled={uploading} onClick={() => videoInput.current?.click()}><Video />Vídeo</button>
-      <EmojiPicker icon={<Smile />} onPick={emoji => insert([create({ kind: 'emoji', emoji }, 300, 300)])} />
-      <button type="button" title="Desenhar (P)" aria-pressed={tool === 'pencil'} onClick={toggleDrawing}><Pencil />Desenhar</button>
-      <LogoPicker icon={<Shapes />} onPick={(icon, name) => insert([create({ kind: 'logo', icon, name }, 220, 220)])} />
-      <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="slides-tool ml-auto" title="Mais opções" aria-label="Mais opções"><MoreHorizontal /></button></DropdownMenuTrigger>
+    {!presenting && <div className="slides-bar">
+      <div className="slides-quickbar" role="toolbar" aria-label="Adicionar ao slide">
+        <IconButton label="Selecionar e mover objetos (V)" active={tool === 'select'} onClick={() => setTool('select')}><MousePointer2 /></IconButton>
+        <IconButton label="Mover painel (H)" active={tool === 'hand'} onClick={() => setTool('hand')}><Hand /></IconButton>
+        <span className="slides-toolbar-divider" aria-hidden="true" />
+        <button type="button" title="Texto (T)" onClick={() => addText()}><Type />Texto</button>
+        <button type="button" onClick={() => imageInput.current?.click()}><ImagePlus />Imagem</button>
+        <button type="button" onClick={() => videoInput.current?.click()}><Video />Vídeo</button>
+        <EmojiPicker icon={<Smile />} onPick={emoji => insert([create({ kind: 'emoji', emoji }, 300, 300)])} />
+        <button type="button" title="Desenhar (P)" aria-pressed={drawing} onClick={toggleDrawing}><Pencil />Desenhar</button>
+        <LogoPicker icon={<Shapes />} onPick={(icon, name) => insert([create({ kind: 'logo', icon, name }, 220, 220)])} />
+      </div>
+      <div className="slides-context">
+        {drawing ? <div className="slides-selection" role="toolbar" aria-label="Opções do desenho"><Colors label="Cor do lápis" value={penColor} onChange={setPenColor} /><Thickness value={penWidth} onChange={setPenWidth} /><button type="button" className="slides-textbutton is-main" onClick={toggleDrawing}>Pronto</button></div>
+          : selection.length > 0 && <SelectionBar selection={selection} patch={patch} setTextSize={setTextSize} checkpoint={checkpoint} caption={caption} arrange={arrange} layer={layer} duplicate={duplicate} remove={remove} />}
+      </div>
+      <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="slides-tool" title="Mais opções" aria-label="Mais opções"><MoreHorizontal /></button></DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
           <DropdownMenuItem onSelect={() => { setLink(''); setLinkKind('image'); }}><Link2 />Imagem ou vídeo por link</DropdownMenuItem>
-          <DropdownMenuItem disabled={!nodes.length} onSelect={() => apply(nodesRef.current.map(n => ({ ...n, selected: true })))}><Scan />Selecionar tudo</DropdownMenuItem>
+          <DropdownMenuItem disabled={!contents[index].length} onSelect={selectAll}><Scan />Selecionar tudo da cena</DropdownMenuItem>
           <DropdownMenuSeparator /><DropdownMenuItem onSelect={() => setHelp(true)}><HelpCircle />Como usar</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
     </div>}
-    <div ref={stage} className={`slides-stage is-${tool}`} onDragOver={e => { if (!presenting) e.preventDefault(); }} onDrop={e => { if (!presenting) { e.preventDefault(); void upload(e.dataTransfer.files, onLine(point(e))); } }}
-      onDoubleClick={e => { if (!presenting && tool === 'select' && e.target instanceof Element && e.target.classList.contains('react-flow__pane')) addText(point(e)); }}>
+    <div ref={stage} className={`slides-stage is-${tool}`}
+      onPointerDownCapture={() => { const at = document.activeElement; if (at instanceof HTMLElement && at.closest('.scene-strip')) at.blur(); }}
+      onDoubleClick={e => { if (!presenting && tool === 'select' && e.target instanceof Element && e.target.classList.contains('react-flow__pane')) { const to = spot(e); choose(to.scene); addText(to); } }}>
       <ReactFlow<SlideNodeType> nodes={nodes} edges={[]} nodeTypes={nodeTypes}
-        defaultViewport={initial.data.viewport} minZoom={.02} maxZoom={5}
-        onInit={openAt}
-        onNodesChange={onNodesChange} onNodeDragStart={checkpoint} onSelectionDragStart={checkpoint}
-        onMove={(_, v) => { view.current = v; repaint(); }}
-        onMoveStart={(e, v) => { if (!e) return; swipe.current = v; back.current = null; if (!presenting) { focus.current = null; setOverview(false); } }}
-        onMoveEnd={(e, v) => { view.current = v; setViewport(v); if (!e) return; if (presenting && swipe.current) settle(swipe.current, v, e); swipe.current = null; }}
-        nodesDraggable={!presenting && tool === 'select'} nodesConnectable={false} disableKeyboardA11y multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
-        elementsSelectable={!presenting && tool === 'select'}
+        defaultViewport={view.current} minZoom={farthest} maxZoom={5} translateExtent={presenting ? ANYWHERE : extent}
+        onInit={() => look(0)}
+        onNodesChange={onNodesChange}
+        onNodeDragStart={(_, node) => startDrag(node)} onNodeDrag={e => hover(tileAt(e))} onNodeDragStop={(_, __, items) => endDrag(items)}
+        onSelectionDragStart={(_, items) => startDrag(items[0])} onSelectionDrag={e => hover(tileAt(e))} onSelectionDragStop={(_, items) => endDrag(items)}
+        onMove={(e, v) => { view.current = v; repaint(); if (e && (v.x !== swipe.current?.from.x || v.y !== swipe.current.from.y || v.zoom !== swipe.current.from.zoom)) { aim.current = null; if (presenting) setWandering(true); else setOverview(false); } }}
+        onMoveStart={(e, v) => { if (e) swipe.current = { from: v, aim: aim.current }; }}
+        onMoveEnd={(e, v) => { view.current = v; const old = swipe.current; if (!e || !old) return; swipe.current = null; if (presenting) settle(old.from, v, e); else if (v.x !== old.from.x || v.y !== old.from.y || v.zoom !== old.from.zoom) follow(); }}
+        nodesDraggable={!presenting && tool === 'select' && !spaceHeld} nodesConnectable={false} disableKeyboardA11y multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
+        elementsSelectable={!presenting && tool === 'select'} elevateNodesOnSelect={false} autoPanOnNodeDrag={false}
         panOnDrag={tool === 'hand' || presenting ? true : [1, 2]}
         selectionOnDrag={!presenting && tool === 'select'} panActivationKeyCode={presenting ? null : 'Space'}
         zoomOnScroll zoomOnPinch zoomOnDoubleClick={false} deleteKeyCode={null} paneClickDistance={4}
-        onPaneClick={e => { setEditing(null); if (presenting) clickScene(e); }}
-        onNodeClick={(e, n) => {
-          if (presenting) { if (n.data.kind !== 'video') clickScene(e, n.id); else resume(); }
-          // A plain click picks one element out of a group.
-          else if (tool === 'select' && !e.shiftKey && !e.ctrlKey && !e.metaKey && nodesRef.current.filter(i => i.selected).length > 1) apply(onlySelect(nodesRef.current, new Set([n.id])));
+        onPaneClick={e => {
+          setEditing(null);
+          if (presenting) return clickScene(e);
+          const { x } = point(e), on = frames.find(f => x >= f.x && x <= f.x + f.width); if (on) choose(on.id);
         }}
-        style={{ backgroundColor: initial.data.background || '#000000' }} aria-label="Painel livre de slides">
+        onNodeClick={(e, n) => {
+          if (presenting) { if (n.data.kind !== 'video') clickScene(e, n.id); else resume(); return; }
+          if (drawing) return;
+          choose(frames[sceneAt(frames, centerOf(boxOf(n)).x)].id);
+          // Clicking on something is to work on it, even with the hand.
+          if (tool === 'hand') { setTool('select'); setItems(items => onlySelect(items, new Set([n.id]))); }
+          // A plain click picks one element out of a group.
+          else if (!e.shiftKey && !e.ctrlKey && !e.metaKey && selection.length > 1) setItems(items => onlySelect(items, new Set([n.id])));
+        }}
+        style={{ backgroundColor: presenting ? background : AROUND }} aria-label="Painel livre de slides">
+        {!presenting && <Frames frames={frames} contents={contents} current={index} background={background} overview={overview} covered={covered({ width, height })} onOpen={go} />}
         {initial.data.showGrid === true && !presenting && <Background color="hsl(0 0% 15%)" gap={26} size={1} />}
         <ViewportPortal>{guides.map((guide, i) => <div key={i} className="slides-guide" style={guide.axis === 'x' ? { left: guide.at, top: guide.from, height: guide.to - guide.from, borderLeftWidth: 1 / flow.getZoom() } : { top: guide.at, left: guide.from, width: guide.to - guide.from, borderTopWidth: 1 / flow.getZoom() }} />)}</ViewportPortal>
         {drawing && <svg className="slides-ink" width="100%" height="100%" aria-label="Área para desenhar"
@@ -594,44 +745,39 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
             <path d={smoothPath(ink)} stroke={penColor} strokeWidth={penWidth} />
           </g>}
         </svg>}
-        {!presenting && (!nodes.length || blank) && <div className="slides-empty"><strong>{nodes.length ? 'Cena nova' : 'Uma tela. Todas as suas ideias.'}</strong><p>Escreva, cole uma imagem ou arraste um arquivo para cá.</p></div>}
-        {presenting ? <span className="slides-scene-status sr-only" aria-live="polite">{overview ? `${scenes.length} cenas` : `${step + 1} / ${scenes.length}`}</span>
-          : drawing ? <Panel position="top-center"><div className="slides-selection" role="toolbar" aria-label="Opções do desenho"><Colors label="Cor do lápis" value={penColor} onChange={setPenColor} /><Thickness value={penWidth} onChange={setPenWidth} /><button type="button" className="slides-textbutton" onClick={toggleDrawing}>Pronto</button></div></Panel>
-          : selection.length > 0 && !editing && <Panel position="top-center"><SelectionBar selection={selection} patch={patch} setTextSize={setTextSize} checkpoint={checkpoint} caption={caption} arrange={arrange} layer={layer} duplicate={duplicate} remove={remove} /></Panel>}
+        {presenting && <span className="slides-scene-status sr-only" aria-live="polite">{overview ? `${slides.length} cenas` : `${step + 1} / ${slides.length}`}</span>}
         {presenting && corner && !idle && <Panel position="bottom-right"><div className="slides-mini" role="toolbar" aria-label="Apresentação">
-          <span>{overview ? scenes.length : `${step + 1}/${scenes.length}`}</span>
+          <span>{overview ? slides.length : `${step + 1}/${slides.length}`}</span>
           <button type="button" title="Lápis (P)" aria-label="Lápis" aria-pressed={drawing} onClick={toggleDrawing}><Pencil /></button>
           <button type="button" title="Sair (Esc)" aria-label="Sair da apresentação" onClick={leave}><X /></button>
         </div></Panel>}
-        {!presenting && scenes.length > 1 && (overview || held || zoomedOut(scenes)) && <SceneFrames scenes={scenes} current={index} onOpen={overview && !drawing && !held ? go : undefined} />}
       </ReactFlow>
+      {!presenting && deleted && <p role="status" className="slides-notice">Cena {deleted.scene} excluída<button type="button" onClick={undo}>Desfazer</button></p>}
     </div>
-    {!presenting && <SceneStrip {...strip.current} blankAt={!scenes.length ? 0 : blank ? Math.max(0, scenes.findIndex(s => s.ids.has(blank.after))) + 1 : null} overview={overview} actions={sceneActions} />}
-    <input hidden multiple ref={imageInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={e => { void upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
-    <input hidden multiple ref={videoInput} type="file" accept="video/mp4,video/webm,video/ogg,video/quicktime" onChange={e => { void upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
-    <Dialog open={!!linkKind} onOpenChange={open => { if (!open) setLinkKind(null); }}><DialogContent><DialogHeader><DialogTitle>Imagem ou vídeo por link</DialogTitle></DialogHeader><p className="text-sm text-muted-foreground">Use o endereço direto de uma imagem ou vídeo. Links de páginas do YouTube e Instagram não são arquivos de vídeo.</p><select className="rounded border border-border bg-secondary p-2" aria-label="Tipo de mídia" value={linkKind || 'image'} onChange={e => setLinkKind(e.target.value as 'image' | 'video')}><option value="image">Imagem</option><option value="video">Vídeo</option></select><input aria-label="Endereço da mídia" placeholder="https://…" className="rounded border border-border bg-secondary p-2" value={link} onChange={e => setLink(e.target.value)} /><button className="rounded bg-primary p-2 text-primary-foreground" onClick={() => { const url = safeMediaUrl(link); if (!url) return toast.error('Informe um endereço http ou https válido.'); void addMedia(linkKind!, url, 'Mídia por link', url); setLinkKind(null); }}>Adicionar</button></DialogContent></Dialog>
+    {!presenting && <SceneStrip scenes={scenes} contents={contents} current={index} overview={overview} dropAt={dropAt} actions={sceneActions} />}
+    <input hidden multiple ref={imageInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={e => { upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+    <input hidden multiple ref={videoInput} type="file" accept="video/mp4,video/webm,video/ogg,video/quicktime" onChange={e => { upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+    <Dialog open={!!linkKind} onOpenChange={open => { if (!open) setLinkKind(null); }}><DialogContent><DialogHeader><DialogTitle>Imagem ou vídeo por link</DialogTitle></DialogHeader><p className="text-sm text-muted-foreground">Use o endereço direto de uma imagem ou vídeo. Links de páginas do YouTube e Instagram não são arquivos de vídeo.</p><select className="rounded border border-border bg-secondary p-2" aria-label="Tipo de mídia" value={linkKind || 'image'} onChange={e => setLinkKind(e.target.value as 'image' | 'video')}><option value="image">Imagem</option><option value="video">Vídeo</option></select><input aria-label="Endereço da mídia" placeholder="https://…" className="rounded border border-border bg-secondary p-2" value={link} onChange={e => setLink(e.target.value)} /><button className="rounded bg-primary p-2 text-primary-foreground" onClick={() => { const url = safeMediaUrl(link); if (!url) return toast.error('Informe um endereço http ou https válido.'); const scene = currentRef.current; void mediaNode(linkKind!, url, 'Mídia por link', url).then(node => { if (mounted.current) insert([node], { scene }); }); setLinkKind(null); }}>Adicionar</button></DialogContent></Dialog>
     <Dialog open={help} onOpenChange={setHelp}><DialogContent><DialogHeader><DialogTitle>Como usar</DialogTitle></DialogHeader><ul className="list-disc space-y-2 pl-4 text-sm">
-      <li>O painel é uma linha de cenas. O que está perto fica na mesma cena; o que está longe é outra.</li>
-      <li>Embaixo ficam as cenas na ordem da apresentação. Clique em uma para ir até ela e arraste para mudar a ordem. No ⋯ de cada uma dá para duplicar, juntar com a próxima ou excluir.</li>
-      <li>Se as cenas estiverem espalhadas, use Arrumar em linha.</li>
-      <li>Clique em Texto, Imagem, Vídeo ou Emoji: o elemento entra ao lado do que já está na cena, alinhado.</li>
-      <li>Você também pode colar (Ctrl+V) ou arrastar arquivos, e dar dois cliques no fundo para escrever ali.</li>
+      <li>Cada cena é uma tela preta. O que você coloca nela fica nela, em qualquer lugar da tela.</li>
+      <li>Embaixo ficam as cenas, na ordem da apresentação. Clique em uma para abrir e arraste para mudar a ordem. O ⋯ de cada uma duplica, junta com a próxima ou exclui.</li>
+      <li>Nova cena (N) cria uma tela vazia logo depois da que está aberta. Cenas vazias não aparecem na apresentação.</li>
+      <li>Para levar algo para outra cena, arraste até a miniatura dela, ou use Ctrl+X e Ctrl+V.</li>
+      <li>Texto, Imagem, Vídeo, Emoji e Logo entram ao lado do que já está na cena. Também dá para colar (Ctrl+V), arrastar arquivos e dar dois cliques no fundo para escrever ali.</li>
       <li>Em Desenhar, faça setas, círculos e rabiscos à mão, por cima de qualquer coisa. Aperte Esc quando terminar.</li>
-      <li>Nova cena (N) abre um espaço vazio logo depois da cena atual.</li>
-      <li>Ao apresentar: clique, use as setas do teclado ou arraste para o lado para mudar de cena. A tecla 0 mostra tudo, P liga o lápis e Esc sai. Nada aparece além do slide; leve o mouse ao canto de baixo, à direita, para ver o controle. No celular, arraste para baixo para sair.</li>
+      <li>Ao apresentar, cada cena aparece ampliada para encher a tela. Clique, use as setas do teclado ou arraste para o lado para mudar de cena. A tecla 0 mostra tudo, P liga o lápis e Esc sai. Nada aparece além do slide; leve o mouse ao canto de baixo, à direita, para ver o controle. No celular, arraste para baixo para sair.</li>
       <li>Zoom na apresentação: roda do mouse ou as teclas + e -. A tela fica onde você deixar; mude de cena para voltar ao normal.</li>
       <li>Vídeo na apresentação: clique nele para tocar ou pausar.</li>
-      <li>Roda do mouse: zoom. Espaço + arrastar: mover a tela. Ctrl+Z desfaz. Tudo é salvo sozinho.</li>
+      <li>Ao editar, a roda do mouse dá zoom e Espaço + arrastar move a tela. Clique na miniatura para voltar a ver a cena inteira. Ctrl+Z desfaz. Tudo é salvo sozinho.</li>
     </ul></DialogContent></Dialog>
   </div>;
-  void historyVersion; void viewport;
+  void historyVersion;
   return <SlideContext.Provider value={{
-    mediaSize, presenting, editing, checkpoint,
-    edit,
-    patch: (id, text) => { const node = nodesRef.current.find(n => n.id === id); if (node) apply(reshape(nodesRef.current, node, { text })); },
-    scaleText: (id, scale, fontSize) => setNodes(ns => ns.map(n => n.id === id ? { ...n, data: { ...n.data, fontSize: Math.max(12, Math.min(MAX_FONT, Math.round(fontSize * scale * 10) / 10)) } } : n)),
+    mediaSize, presenting, editing, checkpoint, edit, shown,
+    patch: write,
+    scaleText: (id, scale, fontSize) => setItems(items => items.map(n => n.id === id ? { ...n, data: { ...n.data, fontSize: Math.max(12, Math.min(MAX_FONT, Math.round(fontSize * scale * 10) / 10)) } } : n)),
     // After the panel has applied the new width, which would bring back the old height.
-    widenText: (id, width) => queueMicrotask(() => setNodes(ns => ns.map(n => { if (n.id !== id) return n; const data = { ...n.data, autoWidth: false }, height = n.data.tight ? measureText(data, width)?.height : undefined; return { ...n, data, ...(height && { height, style: { ...n.style, height } }) }; }))),
+    widenText: (id, width) => queueMicrotask(() => setItems(items => items.map(n => { if (n.id !== id) return n; const data = { ...n.data, autoWidth: false }, height = n.data.tight ? measureText(data, width)?.height : undefined; return { ...n, data, ...(height && { height, style: { ...n.style, height } }) }; }))),
   }}><div ref={placeholder} />{createPortal(editor, portalHost)}</SlideContext.Provider>;
 }
 // Keep one portal host stable so entering presentation never remounts the canvas or interrupts videos.
