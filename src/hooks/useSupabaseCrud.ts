@@ -34,7 +34,7 @@ export function useSupabaseCrud<T extends Record<string, any>>(table: TableName,
     fetchData();
   }, [fetchData]);
 
-  const create = async (item: Partial<T>, options?: { silent?: boolean }) => {
+  const create = async (item: Partial<T>) => {
     if (!user) return null;
     const { data: row, error } = await (supabase.from(table) as any)
       .insert({ ...item, user_id: user.id })
@@ -44,7 +44,7 @@ export function useSupabaseCrud<T extends Record<string, any>>(table: TableName,
       toast.error(`Erro ao criar: ${error.message}`);
       return null;
     }
-    if (!options?.silent) toast.success("Criado com sucesso!");
+    toast.success("Criado com sucesso!");
     setData((prev) => [row as T, ...prev]);
     if (table === "tasks") scheduleTaskCalendarSync();
     return row as T;
