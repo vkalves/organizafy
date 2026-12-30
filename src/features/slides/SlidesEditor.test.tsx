@@ -21,6 +21,8 @@ function setup(onSave = vi.fn().mockResolvedValue(true)) {
   return { onSave, onBack, onUpload, ...view };
 }
 
+/** The panel itself, without the thumbnails of the scenes. */
+const panel = () => within(document.querySelector<HTMLElement>('.slides-stage')!);
 async function write(text: string) {
   fireEvent.click(screen.getByRole('button', { name: 'Texto' }));
   const input = await screen.findByLabelText('Texto do slide');
@@ -114,7 +116,7 @@ describe('SlidesEditor interaction and persistence', () => {
     const data = onSave.mock.lastCall[1];
     unmount();
     render(<SlidesEditor row={{ ...row(), data }} userId="tester" onSave={onSave} onBack={vi.fn()} onUpload={vi.fn()} />);
-    expect(await screen.findByText('Minha ideia')).toBeVisible();
+    expect(await panel().findByText('Minha ideia')).toBeVisible();
   });
   it('serializes concurrent saves so the latest edit wins', async () => {
     let release: (value: boolean) => void;
@@ -245,16 +247,49 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(screen.getAllByText('Cena nova')[0]).toBeVisible();
     await write('Dois');
     expect(screen.getByText('2 / 2')).toBeVisible();
-    const option = (name: string) => { fireEvent.keyDown(screen.getByRole('button', { name: 'Opções da cena' }), { key: 'Enter' }); fireEvent.click(screen.getByRole('menuitem', { name })); };
+    const option = (scene: number, name: string) => { fireEvent.keyDown(screen.getByRole('button', { name: `Opções da cena ${scene}` }), { key: 'Enter' }); fireEvent.click(screen.getByRole('menuitem', { name })); };
     const texts = async (count: number) => [...await savedNodes(onSave, count)].sort((a, b) => a.position.x - b.position.x).map(n => n.data.text);
-    option('Mover cena para a esquerda');
+    option(2, 'Mover para a esquerda');
     expect(await texts(2)).toEqual(['Dois', 'Um']);
-    option('Duplicar cena');
+    option(1, 'Duplicar cena');
     expect(await texts(3)).toEqual(['Dois', 'Dois', 'Um']);
-    option('Excluir cena');
+    option(1, 'Excluir cena');
     expect(await texts(2)).toEqual(['Dois', 'Um']);
     fireEvent.click(screen.getByRole('button', { name: 'Desfazer' }));
     expect(await texts(3)).toEqual(['Dois', 'Dois', 'Um']);
+    option(2, 'Juntar com a próxima');
+    expect(screen.getByText('2 / 2')).toBeVisible();
+    expect(screen.getAllByRole('button', { name: /^Cena \d/ }).map(b => b.getAttribute('aria-label'))).toEqual(['Cena 1: Dois', 'Cena 2: Dois']);
+  });
+  it('lists the scenes in order, opens the one that is clicked and hides the pictures', async () => {
+    setup();
+    await write('Um');
+    for (const text of ['Dois', 'Três']) { fireEvent.click(screen.getByRole('button', { name: 'Adicionar cena no fim' })); await write(text); }
+    const scene = (name: string) => screen.getByRole('button', { name });
+    expect(scene('Cena 3: Três')).toHaveAttribute('aria-current', 'true');
+    fireEvent.click(scene('Cena 1: Um'));
+    expect(scene('Cena 1: Um')).toHaveAttribute('aria-current', 'true');
+    expect(scene('Cena 3: Três')).not.toHaveAttribute('aria-current');
+    expect(screen.getByText('1 / 3')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Arrumar em linha' })).toBeNull();
+    fireEvent.click(scene('Ver tudo'));
+    fireEvent.click(scene('Abrir cena 2'));
+    expect(scene('Cena 2: Dois')).toHaveAttribute('aria-current', 'true');
+    fireEvent.click(scene('Esconder miniaturas'));
+    expect(screen.queryByRole('list', { name: 'Lista de cenas' })).toBeNull();
+    expect(screen.getByText('2 / 3')).toBeVisible();
+    fireEvent.click(scene('Mostrar miniaturas'));
+    expect(scene('Cena 1: Um')).toBeVisible();
+  });
+  it('puts scattered scenes in line with one click, which can be undone', async () => {
+    const onSave = vi.fn().mockResolvedValue(true), text = (id: string, x: number, y: number) => ({ id, type: 'slide' as const, position: { x, y }, width: 300, height: 100, style: { width: 300, height: 100 }, data: { kind: 'text' as const, text: id, tight: true, color: '#fff', background: 'transparent', fontSize: 64 } });
+    render(<SlidesEditor row={{ ...row(), data: { ...emptySlides(), nodes: [text('C', 5000, -900), text('A', 0, 0), text('B', 2500, 800)] } }} userId="tester" onSave={onSave} onBack={vi.fn()} onUpload={vi.fn()} />);
+    expect(screen.getAllByRole('button', { name: /^Cena \d/ }).map(b => b.getAttribute('aria-label'))).toEqual(['Cena 1: A', 'Cena 2: B', 'Cena 3: C']);
+    fireEvent.click(screen.getByRole('button', { name: 'Arrumar em linha' }));
+    expect((await savedNodes(onSave, 3)).map((n: { position: { y: number } }) => n.position.y)).toEqual([0, 0, 0]);
+    expect(screen.queryByRole('button', { name: 'Arrumar em linha' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Desfazer' }));
+    expect((await savedNodes(onSave, 3)).map((n: { position: { y: number } }) => n.position.y)).toEqual([-900, 0, 800]);
   });
   it('gives back the space of a new scene that stayed empty', async () => {
     const { onSave } = setup();
@@ -353,7 +388,7 @@ describe('SlidesEditor interaction and persistence', () => {
     const clipboard = (type: string, files: File[] = []) => { const e = new Event(type, { bubbles: true, cancelable: true }); Object.assign(e, { clipboardData: { files, getData: (t: string) => store[t] ?? '', setData: (t: string, v: string) => { store[t] = v; } } }); act(() => { window.dispatchEvent(e); }); };
     store['text/plain'] = 'Colado';
     clipboard('paste');
-    expect(await screen.findByText('Colado')).toBeVisible();
+    expect(await panel().findByText('Colado')).toBeVisible();
     clipboard('copy'); clipboard('paste');
     const [first, second] = await savedNodes(onSave, 2);
     expect(second.data).toEqual(first.data);
