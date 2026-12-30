@@ -41,7 +41,7 @@
         },
         "data": {
           "kind": "text",
-          "text": "Um ponto por cena",
+          "text": "Um ponto por vez",
           "fontSize": 88,
           "bold": true,
           "tight": true,

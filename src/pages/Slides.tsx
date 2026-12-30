@@ -8,7 +8,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { disposableFiles } from '@/features/slides/files';
 import { readSlideFile } from '@/features/slides/import';
 import { SlidePreview } from '@/features/slides/SlidePreview';
-import { openData } from '@/features/slides/scenes';
+import { openData } from '@/features/slides/open';
 import { SlidesEditor } from '@/features/slides/SlidesEditor';
 import { emptySlides, isSlideData, type SlideRow } from '@/features/slides/types';
 

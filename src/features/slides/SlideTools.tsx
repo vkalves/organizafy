@@ -3,6 +3,7 @@ import { ArrowDownToLine, ArrowUpToLine, AlignCenter, AlignLeft, AlignRight, Bol
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { BrandIcon, type MindIconName } from '../mindmap/BrandIcons';
 import { EMOJIS, emojiUrl } from './emojis';
+import type { Arrangement } from './layout';
 import { isPlainLogo, LOGOS, logoUrl } from './logos';
 import type { SlideItem, SlideNode } from './types';
 
@@ -51,7 +52,7 @@ export function LogoPicker({ icon, onPick }: { icon: ReactNode; onPick: (id: str
 
 type Actions = {
   patch: (data: Partial<SlideItem>) => void; setTextSize: (value: number, record?: boolean) => void; checkpoint: () => void;
-  caption: () => void; arrange: (mode: 'row' | 'column' | 'grid' | 'separate') => void; layer: (to: 'front' | 'back') => void; duplicate: () => void; remove: () => void;
+  caption: () => void; arrange: (mode: Arrangement) => void; layer: (to: 'front' | 'back') => void; duplicate: () => void; remove: () => void;
 };
 /** Only what makes sense for the current selection. */
 export function SelectionBar({ selection, patch, setTextSize, checkpoint, caption, arrange, layer, duplicate, remove }: { selection: SlideNode[] } & Actions) {
@@ -77,7 +78,7 @@ export function SelectionBar({ selection, patch, setTextSize, checkpoint, captio
       <IconButton label="Colocar lado a lado" onClick={() => arrange('row')}><Columns3 /></IconButton>
       <IconButton label="Colocar um embaixo do outro" onClick={() => arrange('column')}><Rows3 /></IconButton>
       <IconButton label="Colocar em grade" onClick={() => arrange('grid')}><LayoutGrid /></IconButton>
-      <button type="button" className="slides-textbutton" onClick={() => arrange('separate')}><GalleryHorizontal />Uma cena para cada</button>
+      <IconButton label="Separar para mostrar um de cada vez" onClick={() => arrange('apart')}><GalleryHorizontal /></IconButton>
     </>}
     <span className="slides-toolbar-divider" aria-hidden="true" />
     <IconButton label="Trazer para frente" onClick={() => layer('front')}><ArrowUpToLine /></IconButton>
