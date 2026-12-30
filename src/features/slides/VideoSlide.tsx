@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { GripVertical, RefreshCw } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 
 type Props = { src?: string; name?: string; presenting: boolean; onDimensions?: (width: number, height: number) => void };
 function videoErrorMessage(code?: number) {
@@ -18,12 +18,12 @@ export function VideoSlide({ src, name, presenting, onDimensions }: Props) {
     const timer = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 20000);
     return () => clearTimeout(timer);
   }, [src, attempt]);
+  const toggle = () => { const video = player.current; if (!video) return; if (video.paused) void video.play().catch(() => undefined); else video.pause(); };
   const retry = () => { setAttempt(a => a + 1); player.current?.load(); };
   return <div className="slide-video">
-    {!presenting && <div className="slide-video-handle" title="Arraste esta barra com a ferramenta de seleção para mover o vídeo" data-testid="video-drag-handle"><GripVertical aria-hidden="true" /><span>Arraste para mover</span></div>}
     <div className="slide-video-frame">
       <video ref={player} className={presenting ? undefined : 'nodrag nopan nowheel'} src={src} controls={!presenting} playsInline preload="auto" aria-label={name || 'Vídeo do slide'}
-        onClick={e => { if (presenting) { const video = e.currentTarget; if (video.paused) void video.play().catch(() => undefined); else video.pause(); } }}
+        onClick={() => { if (presenting) toggle(); }}
         onLoadedMetadata={e => onDimensions?.(e.currentTarget.videoWidth, e.currentTarget.videoHeight)}
         onLoadedData={e => {
           onDimensions?.(e.currentTarget.videoWidth, e.currentTarget.videoHeight);
@@ -32,10 +32,12 @@ export function VideoSlide({ src, name, presenting, onDimensions }: Props) {
         }}
         onPlaying={() => { if (player.current?.videoWidth) setState('ready'); }}
         onError={e => { setError(videoErrorMessage(e.currentTarget.error?.code)); setState('error'); }} />
+      {/* The player keeps the mouse for itself, so this layer lets the video be dragged. Only its controls, at the bottom, stay out. */}
+      {!presenting && <div className="slide-video-drag" data-testid="video-drag-area" onDoubleClick={toggle} />}
       {!presenting && state === 'loading' && <div role="status" className="slide-video-loading">Carregando vídeo…</div>}
-      {!presenting && (state === 'error' || state === 'slow') && <div className="slide-video-message nodrag nopan nowheel" role="status">
+      {!presenting && (state === 'error' || state === 'slow') && <div className="slide-video-message" role="status">
         <p>{state === 'slow' ? 'O vídeo está demorando para abrir. Tente reproduzir ou carregar novamente.' : error}</p>
-        <button type="button" onClick={retry}><RefreshCw aria-hidden="true" />Tentar novamente</button>
+        <button type="button" className="nodrag nopan" onClick={retry}><RefreshCw aria-hidden="true" />Tentar novamente</button>
       </div>}
     </div>
   </div>;

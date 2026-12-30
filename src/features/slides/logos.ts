@@ -5,6 +5,9 @@
  */
 export type SlideLogo = { id: string; label: string; words: string; group: string };
 export const LOGOS: SlideLogo[] = [
+  { id: 'olho', label: 'Olho', words: 'vermelho', group: 'Marcas' },
+  { id: 'cifrao', label: 'Cifrão', words: 'cifrao dinheiro roxo', group: 'Marcas' },
+  { id: 's-azul', label: 'S azul', words: '', group: 'Marcas' },
   { id: 'instagram', label: 'Instagram', words: 'insta ig', group: 'Redes sociais' },
   { id: 'tiktok', label: 'TikTok', words: 'tik tok', group: 'Redes sociais' },
   { id: 'youtube', label: 'YouTube', words: 'yt video', group: 'Redes sociais' },
