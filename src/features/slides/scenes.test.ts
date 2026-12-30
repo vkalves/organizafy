@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { appendTo, boxOf, cameraFor, centerOf, closeGap, ELEMENT_GAP, findScenes, lineUp, lineUpScenes, moveScene, openData, resizeInScene, SCENE_GAP, separate, startScene } from './scenes';
+import { appendTo, boxOf, cameraFor, centerOf, CLOSE_UP, closeGap, ELEMENT_GAP, findScenes, lineUp, lineUpScenes, moveScene, openData, resizeInScene, SCENE_GAP, separate, startScene } from './scenes';
 import type { SlideNode } from './types';
 
 const node = (id: string, x: number, y: number, width = 400, height = 200, data: Partial<SlideNode['data']> = {}): SlideNode =>
@@ -93,6 +93,13 @@ describe('camera', () => {
     expect(cameraFor({ x: 0, y: 0, width: 300, height: 100 }, stage)).toEqual({ x: 150, y: 50, zoom: 1 });
     expect(cameraFor({ x: 0, y: 0, width: 800, height: 600 }, stage).zoom).toBe(1);
     expect(cameraFor({ x: 0, y: 0, width: 8000, height: 600 }, stage).zoom).toBeCloseTo(.2064);
+  });
+  it('fills the screen with each scene while presenting, up to a limit', () => {
+    const stage = { width: 1920, height: 1080 }, zoom = (width: number, height: number) => cameraFor({ x: 0, y: 0, width, height }, stage, CLOSE_UP).zoom;
+    expect(zoom(140, 140)).toBe(CLOSE_UP);
+    expect(zoom(1000, 300) * 1000).toBeCloseTo(1920 * .86);
+    expect(zoom(400, 600) * 600).toBeCloseTo(1080 * .8);
+    expect(zoom(8000, 600)).toBeCloseTo(.2064);
   });
 });
 

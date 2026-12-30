@@ -35,6 +35,32 @@ describe('video loading and drag area', () => {
     expect(load).toHaveBeenCalledOnce();
     expect(screen.getByRole('status')).toHaveTextContent('Carregando vídeo');
   });
+  it('gets a new address and goes on when the old one expires, without trying forever', () => {
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {}), play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    render(<VideoSlide src="https://example.com/video.mp4" presenting />);
+    const player = screen.getByLabelText('Vídeo do slide') as HTMLVideoElement;
+    let failed: { code: number } | null = null;
+    Object.defineProperty(player, 'readyState', { value: 1 });
+    Object.defineProperty(player, 'error', { get: () => failed });
+    const expire = () => { failed = { code: 2 }; fireEvent.error(player); };
+    fireEvent.play(player); player.currentTime = 42;
+    expire();
+    expect(load).toHaveBeenCalledTimes(1); expect(play).toHaveBeenCalledTimes(1); expect(player.currentTime).toBe(42);
+    fireEvent.playing(player); expire(); expire(); expire();
+    expect(load).toHaveBeenCalledTimes(3);
+    fireEvent.click(player);
+    expect(load).toHaveBeenCalledTimes(4); expect(play).toHaveBeenCalledTimes(4);
+  });
+  it('does not start a paused video when its address expires', () => {
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {}), play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
+    const player = screen.getByLabelText('Vídeo do slide');
+    Object.defineProperty(player, 'readyState', { value: 1 });
+    fireEvent.play(player); fireEvent.pause(player);
+    Object.defineProperty(player, 'error', { value: { code: 2 } });
+    fireEvent.error(player);
+    expect(load).toHaveBeenCalledOnce(); expect(play).not.toHaveBeenCalled();
+  });
   it('detects files with duration but no decodable video track', () => {
     render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
     fireEvent.loadedData(screen.getByLabelText('Vídeo do slide'));

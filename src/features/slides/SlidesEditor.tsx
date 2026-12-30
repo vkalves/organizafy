@@ -9,7 +9,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { SlideContext } from './context';
 import { gridNodes } from './layout';
 import { mediaBox, mediaDimensions } from './media';
-import { appendTo, boundsOf, boxOf, cameraFor, centerOf, findScenes, lineAt, lineUp, lineUpScenes, moveScene, openData, resizeInScene, SCENE_GAP, closeGap, separate, startScene, type Box, type Scene } from './scenes';
+import { appendTo, boundsOf, boxOf, cameraFor, centerOf, CLOSE_UP, findScenes, lineAt, lineUp, lineUpScenes, moveScene, openData, resizeInScene, SCENE_GAP, closeGap, separate, startScene, type Box, type Scene } from './scenes';
 import { SlideNode } from './SlideNode';
 import { Colors, EmojiPicker, IconButton, LogoPicker, MAX_FONT, SelectionBar, Thickness } from './SlideTools';
 import { snapBox, type Guide } from './snap';
@@ -86,6 +86,16 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
 
   // --- Camera and scenes
   const screen = () => { const r = stage.current?.getBoundingClientRect(); return { width: r?.width || 1000, height: r?.height || 600 }; };
+  const cleaning = useRef(0);
+  /**
+   * On some computers the browser repaints only part of what moved and leaves pieces of it behind. Changing
+   * the color under the panel, which is never seen, makes it repaint all of it: now and once it stops.
+   */
+  const repaint = () => {
+    const flip = () => { const at = stage.current; if (at) at.style.backgroundColor = at.style.backgroundColor === 'rgb(1, 1, 1)' ? 'rgb(0, 0, 0)' : 'rgb(1, 1, 1)'; };
+    flip(); clearTimeout(cleaning.current); cleaning.current = window.setTimeout(flip, 150);
+  };
+  useEffect(() => () => clearTimeout(cleaning.current), []);
   /** While the camera is on its way: when it arrives. A press of the mouse stops it halfway. */
   const flight = useRef<{ box: Box; closest?: number; until: number } | null>(null);
   /** Someone zoomed or dragged while presenting: the view stays where they left it. */
@@ -130,7 +140,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     const to = Math.max(0, Math.min(all.length - 1, index));
     setStep(to); setOverview(false); closeUp.current = null; [focus.current] = all[to].ids;
     if (!presenting) deselect();
-    fly(all[to].box, ms);
+    fly(all[to].box, ms, presenting ? CLOSE_UP : undefined);
   };
   const deselect = () => { setEditing(null); if (nodesRef.current.some(n => n.selected)) apply(nodesRef.current.map(n => ({ ...n, selected: false }))); };
   const seeAll = () => {
@@ -325,9 +335,13 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     apply(nodesRef.current.map(n => ({ ...n, selected: false })));
     void document.documentElement.requestFullscreen?.().catch(() => undefined);
     const first = findScenes(nodesRef.current)[0];
-    if (first) requestAnimationFrame(() => fly(first.box, 0));
+    if (first) requestAnimationFrame(() => fly(first.box, 0, CLOSE_UP));
   };
-  const leave = () => { setPresenting(false); setTool('select'); setOverview(false); if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined); };
+  const leave = () => {
+    // Back to the scale used for editing, where all scenes have the same one.
+    const scene = findScenes(nodesRef.current)[step]; if (scene && !overview) fly(scene.box, 0);
+    setPresenting(false); setTool('select'); setOverview(false); if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+  };
   const leaveRef = useRef(leave); leaveRef.current = leave;
   useEffect(() => {
     if (!presenting) return;
@@ -381,7 +395,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     if (dx || dy || from.zoom !== to.zoom) moved.current = true;
     if (!scene || (from.zoom !== to.zoom && (e.type === 'wheel' || !flight.current))) { flight.current = null; return; }
     // On the way to a scene the zoom is still changing, but it counts as being there.
-    const closer = to.zoom / cameraFor(scene.box, screen()).zoom, whole = flight.current ? !flight.current.closest : closer < 1.005 && closer > .9;
+    const closer = to.zoom / cameraFor(scene.box, screen(), CLOSE_UP).zoom, whole = flight.current ? !closeUp.current : closer < 1.005 && closer > .9;
     // There is no button to leave, and a phone has no Esc key: a finger dragged down leaves.
     if ('changedTouches' in e && closer < 1.05 && dy > 110 && dy > 2 * Math.abs(dx)) return leave();
     if (!overview && whole && Math.abs(dx) >= 50 && Math.abs(dx) >= Math.abs(dy)) {
@@ -401,7 +415,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     // With everything in a single scene, clicking shows one element up close and clicking again goes back.
     if (moved.current || e.detail > 1) return resume();
     const node = id && closeUp.current !== id ? nodesRef.current.find(n => n.id === id) : undefined;
-    if (node) { closeUp.current = node.id; fly(boxOf(node), duration, 2.5); } else if (closeUp.current) go(step); else resume();
+    if (node) { closeUp.current = node.id; fly(boxOf(node), duration, CLOSE_UP); } else if (closeUp.current) go(step); else resume();
   };
 
   useEffect(() => {
@@ -491,6 +505,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   };
   const toggleDrawing = () => { sketch.current = null; if (!drawing) deselect(); setTool(t => t === 'pencil' ? (presenting ? 'hand' : 'select') : 'pencil'); };
   const onNodesChange = useCallback((changes: NodeChange<SlideNodeType>[]) => {
+    if (changes.some(c => c.type === 'position' || c.type === 'dimensions')) repaint();
     const moves = changes.flatMap(c => c.type === 'position' && c.position && c.dragging !== undefined ? [c] : []);
     if (moves.length) {
       const items = nodesRef.current, ids = new Map(moves.map(m => [m.id, m.position!]));
@@ -544,7 +559,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         defaultViewport={initial.data.viewport} minZoom={.02} maxZoom={5}
         onInit={openAt}
         onNodesChange={onNodesChange} onNodeDragStart={checkpoint} onSelectionDragStart={checkpoint}
-        onMove={(_, v) => { view.current = v; }}
+        onMove={(_, v) => { view.current = v; repaint(); }}
         onMoveStart={(e, v) => { if (!e) return; swipe.current = v; if (!presenting) { focus.current = null; setOverview(false); } }}
         onMoveEnd={(e, v) => { view.current = v; setViewport(v); if (!e) return; if (presenting && swipe.current) settle(swipe.current, v, e); swipe.current = null; }}
         nodesDraggable={!presenting && tool === 'select'} nodesConnectable={false} disableKeyboardA11y multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
