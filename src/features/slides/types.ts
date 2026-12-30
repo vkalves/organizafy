@@ -1,9 +1,8 @@
-import type { MindIconName } from '../mindmap/BrandIcons';
 import type { Node, Viewport } from '@xyflow/react';
 
 export type SlideItem = {
   kind: 'text' | 'image' | 'video' | 'drawing' | 'logo' | 'emoji' | 'shape';
-  icon?: MindIconName;
+  icon?: string;
   emoji?: string;
   text?: string;
   src?: string;

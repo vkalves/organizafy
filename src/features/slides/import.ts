@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MIND_ICONS } from '../mindmap/BrandIcons';
+import { LOGOS } from './logos';
 import { EMOJIS } from './emojis';
 import type { SlideData } from './types';
 
@@ -16,7 +16,7 @@ const item = z.object({
   text: z.string().max(50000).optional(),
   name: z.string().max(200).optional(),
   src: media.optional(),
-  icon: z.string().refine(value => MIND_ICONS.some(icon => icon.id === value && value !== 'none'), 'Logo desconhecido.').optional(),
+  icon: z.string().refine(value => LOGOS.some(logo => logo.id === value), 'Logo desconhecido.').optional(),
   emoji: z.string().refine(value => EMOJIS.some(emoji => emoji.id === value), 'Emoji desconhecido.').optional(),
   tight: z.boolean().optional(),
   autoWidth: z.boolean().optional(),
