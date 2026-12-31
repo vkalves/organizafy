@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Play } from 'lucide-react';
 import { useFile } from './loading';
 import { FileMessage } from './SlideImage';
 
@@ -22,6 +23,7 @@ export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props
   const opening = state === 'waiting' || state === 'asked';
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState('');
+  const [paused, setPaused] = useState(true);
   const [preload, setPreload] = useState<'auto' | 'metadata'>('metadata');
   useEffect(() => {
     if (whole >= WHOLE) return;
@@ -66,12 +68,14 @@ export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props
     if (!file.src || video.error) { wanted.current = true; retry(); }
     else if (video.paused) void video.play().catch(() => undefined); else video.pause();
   };
+  /** When the sign was clicked. If that was the first half of a double click, the other half does not pause the video. */
+  const signed = useRef(-Infinity);
   return <div className="slide-video">
     <div className="slide-video-frame">
       <video ref={player} className={presenting ? undefined : 'nodrag nopan nowheel'} src={file.src} controls={!presenting} playsInline preload={preload} aria-label={name || 'Vídeo do slide'}
         onClick={() => { if (presenting) toggle(); }}
-        onPlay={() => { wanted.current = true; }}
-        onPause={e => { if (!e.currentTarget.error) wanted.current = false; }}
+        onPlay={() => { wanted.current = true; setPaused(false); }}
+        onPause={e => { if (!e.currentTarget.error) wanted.current = false; setPaused(true); }}
         onLoadedMetadata={e => {
           const video = e.currentTarget;
           onDimensions?.(video.videoWidth, video.videoHeight);
@@ -86,6 +90,7 @@ export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props
           if (!video.videoWidth) { setError('Este arquivo não contém uma imagem de vídeo que o navegador consiga reproduzir. Use MP4 com vídeo H.264 e áudio AAC.'); return file.broken(); }
           file.loaded();
           if (wanted.current && video.paused) void video.play().catch(() => undefined);
+          setPaused(video.paused);
         }}
         onPlaying={() => { tries.current = 0; if (player.current?.videoWidth) file.loaded(); }}
         onSeeked={() => { tries.current = 0; }}
@@ -98,7 +103,11 @@ export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props
           if (code === 3) file.broken(); else file.failed();
         }} />
       {/* The player keeps the mouse for itself, so this layer lets the video be dragged. Only its controls, at the bottom, stay out. */}
-      {!presenting && <div className="slide-video-drag" data-testid="video-drag-area" onDoubleClick={toggle} />}
+      {!presenting && <div className="slide-video-drag" data-testid="video-drag-area" onDoubleClick={e => { if (e.timeStamp - signed.current > 600) toggle(); }} />}
+      {/* Without it, a video that is not playing looks like a picture. While presenting, all of the video answers the click. */}
+      {paused && state === 'ready' && <div className="slide-video-paused" data-testid="video-paused">
+        <span className={presenting ? undefined : 'is-button'} onClick={e => { if (e.detail > 1 || e.shiftKey || e.ctrlKey || e.metaKey) return; signed.current = e.timeStamp; toggle(); }}><Play /></span>
+      </div>}
       {!presenting && opening && !slow && <div role="status" className="slide-video-loading">Carregando vídeo…</div>}
       {!presenting && (slow || !opening && state !== 'ready') && <FileMessage onRetry={retry}>
         {slow ? 'O vídeo está demorando para abrir. Tente reproduzir ou carregar novamente.' : state === 'gone' ? 'Este arquivo não existe mais. Adicione o vídeo de novo.' : state === 'refused' ? videoErrorMessage(2) : error}

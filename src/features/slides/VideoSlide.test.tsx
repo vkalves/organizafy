@@ -139,6 +139,34 @@ describe('video loading and drag area', () => {
     expect(screen.getByRole('status')).not.toHaveClass('nodrag');
     expect(screen.getByRole('button', { name: 'Tentar novamente' })).toHaveClass('nodrag');
   });
+  it('has a sign while it is not playing: before the start, on pause and at the end', async () => {
+    const shown = (presenting: boolean) => <VideoSlide src="https://example.com/video.mp4" presenting={presenting} />, sign = () => screen.queryByTestId('video-paused');
+    const { rerender } = render(shown(true)), player = screen.getByLabelText('Vídeo do slide');
+    await turn(); expect(sign()).toBeNull();
+    Object.defineProperty(player, 'videoWidth', { value: 1920 }); fireEvent.loadedData(player);
+    expect(sign()).not.toBeNull();
+    fireEvent.play(player); expect(sign()).toBeNull();
+    rerender(shown(false)); expect(sign()).toBeNull();
+    fireEvent.pause(player); expect(sign()).not.toBeNull();
+    rerender(shown(true)); expect(sign()).not.toBeNull();
+    // What cannot be shown has its own message, and nothing at all while presenting.
+    Object.defineProperty(player, 'error', { value: { code: 3 } }); fireEvent.error(player);
+    expect(sign()).toBeNull();
+  });
+  it('plays with a click on the sign while editing, and a double click there does not pause it again', async () => {
+    render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
+    const player = screen.getByLabelText<HTMLVideoElement>('Vídeo do slide'), play = vi.spyOn(player, 'play').mockResolvedValue(), pause = vi.spyOn(player, 'pause').mockImplementation(() => undefined);
+    await turn(); Object.defineProperty(player, 'videoWidth', { value: 1920 }); fireEvent.loadedData(player);
+    const sign = screen.getByTestId('video-paused').firstElementChild!;
+    expect(sign.closest('.nodrag')).toBeNull();
+    fireEvent.click(sign, { shiftKey: true }); expect(play).not.toHaveBeenCalled();
+    fireEvent.click(sign, { detail: 1 }); expect(play).toHaveBeenCalledOnce();
+    vi.spyOn(player, 'paused', 'get').mockReturnValue(false);
+    fireEvent.click(sign, { detail: 2 }); expect(pause).not.toHaveBeenCalled();
+    fireEvent.play(player);
+    fireEvent.doubleClick(screen.getByTestId('video-drag-area')); expect(pause).not.toHaveBeenCalled();
+    await pass(1000); fireEvent.doubleClick(screen.getByTestId('video-drag-area')); expect(pause).toHaveBeenCalledOnce();
+  });
   it('stays on mute while all the videos are, whatever its own controls say, and is then as it was before', () => {
     const shown = (muted: boolean) => <VideoSlide src="https://example.com/video.mp4" presenting={false} muted={muted} />;
     const { rerender } = render(shown(false)), player = screen.getByLabelText<HTMLVideoElement>('Vídeo do slide');
