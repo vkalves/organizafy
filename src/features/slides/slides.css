@@ -90,14 +90,16 @@
 .slides-quickbar{gap:2px}
 .slides-quickbar .slides-tool{padding:0;width:34px;height:34px}
 .slides-quickbar .slides-toolbar-divider{height:18px;flex-shrink:0}
-.slides-present{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 14px;border-radius:10px;font-size:13px;font-weight:600;flex-shrink:0}
-.slides-present svg{width:13px;height:13px;fill:currentColor}.slides-present:disabled{opacity:.45}
+.slides-full{display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 14px;border-radius:10px;font-size:13px;font-weight:600;flex-shrink:0}
+.slides-full svg{width:14px;height:14px}
 .slide-text.is-tight{padding:0;overflow:visible;line-height:1.08;letter-spacing:-.045em;overflow-wrap:break-word}
 .slide-item:has(>.is-tight){overflow:visible}
 .slide-emoji{object-fit:contain}
 .slide-drawing svg{overflow:visible;display:block}
 .slides-editor .react-flow__node:has(.slide-drawing){pointer-events:none!important}.slides-editor .slide-reach{pointer-events:stroke;cursor:inherit}.slides-editor .react-flow__resize-control.handle{pointer-events:all}
 .slides-editor .slide-frame{border-color:#3b9eff;pointer-events:none}
+.slides-editor .slide-frame.left,.slides-editor .slide-frame.right{scale:calc(var(--unit)*1.5) 1}.slides-editor .slide-frame.top,.slides-editor .slide-frame.bottom{scale:1 calc(var(--unit)*1.5)}
+.slides-editor .slide-corner,.slides-editor .slide-side{scale:var(--unit)}
 .slides-editor .slide-corner{width:11px;height:11px;border-radius:3px;background:#fff;border:1.5px solid #3b9eff}
 .slides-editor .slide-side{width:7px;height:22px;border-radius:4px;background:#fff;border:1.5px solid #3b9eff}
 .slides-editor .is-out.top.left{translate:-100% -100%;transform-origin:100% 100%}.slides-editor .is-out.top.right{translate:0 -100%;transform-origin:0 100%}
@@ -140,15 +142,26 @@
 .slides-editor.is-presenting .react-flow__pane,.slides-editor.is-presenting .react-flow__node{cursor:default}
 .slides-editor.is-idle *{cursor:none!important}
 .slides-editor.is-presenting *:focus{outline:none;box-shadow:none}
-.slides-editor .react-flow__panel:has(.slides-mini){margin:8px}
-.slides-mini{display:flex;align-items:center;gap:1px;color:#7c7c85;font-size:10px;line-height:1;font-variant-numeric:tabular-nums}
-.slides-mini span{padding:0 3px}.slides-mini button{display:grid;place-items:center;width:18px;height:18px;border-radius:5px}
-.slides-mini svg{width:11px;height:11px}.slides-mini button:hover,.slides-mini button[aria-pressed=true]{color:#fff;background:#ffffff1f}
+.slides-editor .react-flow__panel:has(.slides-mini){margin:10px}
+.slides-mini{display:flex;align-items:center;gap:2px;padding:3px;border:1px solid #ffffff1f;border-radius:10px;background:#18181be6;color:#d4d4d8;font-size:12px;line-height:1}
+.slides-mini button{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:7px}
+.slides-mini svg{width:13px;height:13px}.slides-mini button:hover{color:#fff;background:#ffffff1f}
+@media(pointer:coarse){.slides-mini button{height:36px;padding:0 12px;font-size:13px}}
 body.slides-presenting [data-sonner-toaster],body.slides-presenting [role=region][aria-label^=Notifications]{display:none!important}
 .slides-editor .react-flow__attribution{background:none}.slides-editor .react-flow__attribution a{color:#52525b}
 .slides-editor.is-presenting .react-flow__attribution{display:none}
 @container(max-width:800px){.slides-selection .slides-textbutton{font-size:11px;padding:0 7px}.slide-font-range{width:64px}}
 .slide-item.is-note{height:auto;min-height:100%;overflow:visible}
 .is-note .slide-text{height:auto;overflow:visible;field-sizing:content}
-@container(max-width:560px){.slides-header>button.slides-present:last-child{font-size:0;gap:0}.slides-header>button.slides-present:last-child{width:38px;padding:0;justify-content:center}.slides-header>.slides-tool[aria-label="Salvar agora"]{display:none}.slides-header{gap:2px}.slides-header>input{margin-left:4px}.slides-selection{flex-wrap:wrap;justify-content:center}}
+@container(max-width:560px){.slides-header>button.slides-full:last-child{width:38px;padding:0;gap:0;justify-content:center;font-size:0}.slides-header>.slides-tool[aria-label="Salvar agora"]{display:none}.slides-header{gap:2px}.slides-header>input{margin-left:4px}.slides-selection{flex-wrap:wrap;justify-content:center}}
 .slides-editor .react-flow__panel.top.center{width:max-content;max-width:calc(100% - 24px)}
+
+/* The tools. On the whole screen they stay over the panel, so that showing or hiding them moves nothing. */
+.slides-bar{display:flex;align-items:center;flex-shrink:0;border-bottom:1px solid hsl(var(--border));background:hsl(var(--card))}
+.slides-bar>.slides-quickbar{flex:1;min-width:0;border:0;background:none}
+.slides-screen{display:flex;align-items:center;gap:4px;flex-shrink:0;padding-right:12px}
+.slides-screen .slides-textbutton{font-size:12px}
+.slides-editor.is-fullscreen .slides-bar{position:absolute;inset:0 0 auto;z-index:20}
+.slides-editor.is-fullscreen:not(.is-presenting) .react-flow__panel.top{top:51px}
+@container(max-width:1150px){.slides-screen .slides-textbutton,.slides-screen .slides-full{width:36px;padding:0;gap:0;justify-content:center;font-size:0}}
+@container(max-width:760px){.slides-bar{flex-wrap:wrap-reverse}.slides-bar>.slides-quickbar{flex-basis:100%}.slides-screen{width:100%;justify-content:flex-end;padding:6px 6px 0}.slides-editor.is-fullscreen:not(.is-presenting) .react-flow__panel.top{top:92px}}

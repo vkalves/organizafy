@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom';
 import { ReactFlow, ReactFlowProvider, Background, Panel, ViewportPortal, applyNodeChanges, useKeyPress, useReactFlow, type NodeChange, type Viewport } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { ArrowLeft, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Play, Redo2, Save, Scan, Shapes, Smile, Type, Undo2, Video, X } from 'lucide-react';
+import { ArrowLeft, EyeOff, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Redo2, Save, Scan, Shapes, Smile, SquarePen, Type, Undo2, Video } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
@@ -21,6 +21,12 @@ import './slides.css';
 const nodeTypes = { slide: SlideNode };
 const COPY_TYPE = 'application/x-organizafy-slides';
 const NEW_TEXT = 'Escreva sua ideia';
+/** Kept in the browser once the tools of the full screen were used, so that nothing has to point at them anymore. */
+const TOOLS_FOUND = 'organizafyd:slides:tools-found';
+/** The top of the screen, where the mouse finds the buttons while nothing but the slide is shown. */
+const TOP = 70;
+/** Not every browser has it, and without it the editor only fills the page. `still` tells if it is wanted when it arrives. */
+const askScreen = (still: () => boolean) => void document.documentElement.requestFullscreen?.().then(() => { if (!still()) void document.exitFullscreen().catch(() => undefined); }, () => undefined);
 const typing = (target: EventTarget | null) => target instanceof Element && !!target.closest('input:not([type=range],[type=color]),textarea,select,[contenteditable=true],[role=dialog],[role=menu]');
 const easing = (t: number) => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
 const onlySelect = (items: SlideNodeType[], ids: Set<string>) => items.map(n => !!n.selected === ids.has(n.id) ? n : { ...n, selected: ids.has(n.id) });
@@ -31,6 +37,8 @@ function useStable<A extends unknown[]>(fn: (...args: A) => void) {
   return useCallback((...args: A) => last.current(...args), []);
 }
 type Tool = 'select' | 'hand' | 'pencil';
+/** On the page, or on the whole screen: with nothing but the slide, or with the tools to edit it. */
+type Mode = 'page' | 'slide' | 'edit';
 type Snapshot = { title: string; data: SlideData };
 type Props = { fitOnOpen?: boolean; row: SlideRow; userId: string; onBack: () => void; onSave: (title: string, data: SlideData) => Promise<boolean>; onUpload: (file: File) => Promise<{ src: string; storagePath: string }> };
 function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Props) {
@@ -46,13 +54,13 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const [nodes, setNodes] = useState<SlideNodeType[]>(initial.data.nodes);
   const [viewport, setViewport] = useState(initial.data.viewport);
   const [tool, setTool] = useState<Tool>('select');
-  const [presenting, setPresenting] = useState(false);
+  const [mode, setMode] = useState<Mode>('page');
+  const fullscreen = mode !== 'page', presenting = mode === 'slide';
   const [step, setStep] = useState(0);
   const [overview, setOverview] = useState(false);
   const [idle, setIdle] = useState(false);
-  const [corner, setCorner] = useState(false);
-  const [editingFullscreen, setEditingFullscreen] = useState(false);
-  const fullscreen = presenting || editingFullscreen;
+  const [atTop, setAtTop] = useState(false);
+  const [hint, setHint] = useState(false);
   useLayoutEffect(() => {
     const parent = fullscreen ? document.body : placeholder.current;
     parent?.appendChild(portalHost);
@@ -72,10 +80,11 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const [historyVersion, setHistoryVersion] = useState(0);
   const history = useRef<SlideNodeType[][]>([]);
   const future = useRef<SlideNodeType[][]>([]);
-  // What is on screen follows these two, which already have the last change when the next one starts.
-  const nodesRef = useRef(nodes), editingRef = useRef(editing);
+  // What is on screen follows these, which already have the last change when the next one starts.
+  const nodesRef = useRef(nodes), editingRef = useRef(editing), modeRef = useRef(mode);
   const view = useRef(viewport);
   const stage = useRef<HTMLDivElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const videoInput = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
@@ -88,11 +97,15 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const saved = useRef<string>(); saved.current ??= JSON.stringify({ title: row.title, data: content(openData(row.data), openData(row.data).nodes) });
   const pending = useRef<Promise<boolean> | null>(null);
   const selection = nodes.filter(n => n.selected);
-  const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 650;
+  const duration = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 650, touch = window.matchMedia('(pointer: coarse)').matches;
 
   const apply = (next: SlideNodeType[]) => { nodesRef.current = next; setNodes(next); };
   const setItems = (fn: (items: SlideNodeType[]) => SlideNodeType[]) => apply(fn(nodesRef.current));
   const write = (id: string | null) => { editingRef.current = id; setEditing(id); };
+  const turned = useRef(0);
+  const turn = (to: Mode) => { turned.current = performance.now(); modeRef.current = to; setMode(to); };
+  /** The second half of a double click on a button that has already changed what is under the mouse. */
+  const spare = (e: { detail: number }) => e.detail > 1 && performance.now() - turned.current < 600;
   const deselect = () => { write(null); setItems(items => onlySelect(items, new Set())); };
 
   // --- Camera
@@ -110,11 +123,13 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   /** Where the camera is going and when it arrives. A press of the mouse stops it halfway. */
   const flight = useRef<{ to: Viewport; until: number } | null>(null);
   const flying = () => !!flight.current && performance.now() < flight.current.until;
-  /** Someone zoomed or dragged while presenting: the view stays where they left it. */
+  /** Someone zoomed or moved the view since it was last placed by itself: it stays where they left it. */
   const moved = useRef(false);
   /** The element shown up close in a presentation where everything is together. */
   const closeUp = useRef<string | null>(null);
   const moveTo = (to: Viewport, ms = duration) => {
+    // Already there: nothing to wait for.
+    if (Math.abs(view.current.zoom / to.zoom - 1) < .001 && Math.hypot(view.current.x - to.x, view.current.y - to.y) < 1) ms = 0;
     const trip = ms ? { to, until: performance.now() + ms } : null;
     flight.current = trip;
     if (trip) setTimeout(() => { if (flight.current === trip && Math.abs(view.current.zoom / to.zoom - 1) < .01 && Math.abs(view.current.x - to.x) < 2) flight.current = null; }, ms + 60);
@@ -130,22 +145,30 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const target = () => flying() ? flight.current!.to : view.current;
   /** The part of the panel that is on screen. */
   const seen = (v = target()): Box => { const size = screen(); return { x: -v.x / v.zoom, y: -v.y / v.zoom, width: size.width / v.zoom, height: size.height / v.zoom }; };
+  /** The scale used for editing, which is the same for everything that fits. */
+  const usual = () => cameraFor({ x: 0, y: 0, width: 0, height: 0 }, screen()).zoom;
   /** The view stays where it is. Only when these elements would not be seen it moves, and no more than it has to. */
-  const reveal = (ids: Set<string>, ms = duration / 2) => {
+  const reveal = (ids: Set<string>, ms = duration / 2, growing = false) => {
     const items = nodesRef.current.filter(n => ids.has(n.id)), box = boundsOf(items.map(boxOf)), { width, height } = screen(), from = target();
-    if (!box || presenting) return;
+    if (!box || modeRef.current === 'slide') return;
     // What is being written has to be readable.
     if (items.some(n => n.id === editingRef.current && n.data.fontSize * from.zoom < 16)) return fly(box, ms);
-    const side = Math.min(40, width * .05), top = 64, zoom = Math.max(.02, Math.min(from.zoom, (width - 2 * side) / box.width, (height - top - side) / box.height));
+    const side = Math.min(40, width * .05), top = 64 + (modeRef.current === 'edit' ? bar.current?.getBoundingClientRect().height ?? 0 : 0), zoom = Math.max(.02, Math.min(from.zoom, (width - 2 * side) / box.width, (height - top - side) / box.height));
     const x = width / 2 - (width / 2 - from.x) * zoom / from.zoom, y = height / 2 - (height / 2 - from.y) * zoom / from.zoom;
     const inside = (start: number, size: number, low: number, high: number) => start < low ? low - start : start + size > high ? high - start - size : 0;
     const dx = inside(x + box.x * zoom, box.width * zoom, side, width - side), dy = inside(y + box.y * zoom, box.height * zoom, top, height - side);
     if (!dx && !dy && zoom === from.zoom) return;
+    // Closer than that there is no room for one more thing: it goes back to that scale, with what is around.
+    if (!growing && from.zoom > usual() * 1.05) {
+      const around = boundsOf(findGroups(nodesRef.current).filter(g => items.some(n => g.ids.has(n.id))).map(g => g.box))!;
+      return fly(cameraFor(around, screen()).zoom < usual() ? box : around, ms);
+    }
+    moved.current = true;
     const { x: cx, y: cy } = centerOf(box), far = Math.abs(dx) > width || Math.abs(dy) > height;
     moveTo(far ? { x: width / 2 - cx * zoom, y: height / 2 - cy * zoom, zoom } : { x: x + dx, y: y + dy, zoom }, ms);
   };
   /** Walk along the panel, in screens. */
-  const pan = (x: number, y: number) => { const { width, height } = screen(), from = target(); setOverview(false); moveTo({ ...from, x: from.x - x * width, y: from.y - y * height }, duration && 200); };
+  const pan = (x: number, y: number) => { const { width, height } = screen(), from = target(); setOverview(false); moved.current = true; moveTo({ ...from, x: from.x - x * width, y: from.y - y * height }, duration && 200); };
   const back = useRef<Viewport | null>(null);
   const seeAll = () => {
     const box = boundsOf(nodesRef.current.map(boxOf));
@@ -213,10 +236,10 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const insert = (items: SlideNodeType[], { at, writing = false, copy = false }: { at?: Point; writing?: boolean; copy?: boolean } = {}) => {
     if (!items.length) return;
     const ids = new Set(items.map(n => n.id)), { x, y } = centerOf(boundsOf(items.map(boxOf))!), area = seen(), before = nodesRef.current;
-    const usual = cameraFor({ x: 0, y: 0, width: 0, height: 0 }, screen()).zoom, faraway = target().zoom < Math.min(.5, usual * .6);
+    const faraway = target().zoom < Math.min(.5, usual() * .6);
     const next = at ? [...before, ...items.map(n => ({ ...n, position: { x: n.position.x + at.x - x, y: n.position.y + at.y - y } }))] : place(before, items, area, { faraway, copy });
-    // A file that took long to arrive does not interrupt what is being written.
-    if (editingRef.current) return change(() => next);
+    // A file that took long to arrive does not interrupt what is being written, nor who is only showing the slide.
+    if (editingRef.current || modeRef.current === 'slide') return change(() => next);
     change(() => onlySelect(next, ids));
     setTool('select'); setOverview(false); write(writing ? items[0].id : null); reveal(ids);
   };
@@ -309,43 +332,79 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     window.addEventListener('beforeunload', warn);
     return () => { mounted.current = false; window.removeEventListener('beforeunload', warn); void flushRef.current(); };
   }, []);
-  useEffect(() => {
-    if (!fullscreen) return;
-    const before = document.body.style.overflow; document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = before; };
-  }, [fullscreen]);
 
-  // --- Presenting
-  const present = () => {
-    deselect(); setTool('hand'); setPresenting(true); setStep(0); setOverview(false);
-    void document.documentElement.requestFullscreen?.().catch(() => undefined);
-    const [first] = findGroups(nodesRef.current);
-    if (first) requestAnimationFrame(() => fly(first.box, 0, CLOSE_UP));
+  // --- Full screen
+  /**
+   * The browser leaves the full screen to show the window where files are chosen, and only accepts going back
+   * at the next click or key. Until then the editor fills the page.
+   */
+  const files = useRef<'choosing' | 'chosen' | null>(null);
+  const choose = (input: HTMLInputElement | null) => { if (document.fullscreenElement || files.current) files.current = 'choosing'; input?.click(); };
+  /** What is being looked at: what is selected, if it is on screen, or what is closest to the middle. */
+  const lookingAt = () => {
+    const all = findGroups(nodesRef.current), area = seen(), chosen = nodesRef.current.find(n => n.selected && touching(boxOf(n), area));
+    return Math.max(0, all.indexOf((chosen ? all.find(g => g.ids.has(chosen.id)) : nearest(all, centerOf(area)))!));
   };
+  /** Nothing but the slide, starting from what was being looked at. */
+  const hideTools = () => {
+    edit(null);
+    const at = lookingAt();
+    deselect(); setTool('hand'); setStep(at); turn('slide');
+    if (!fullscreen) requestAnimationFrame(() => { if (overview) seeAll(); else go(at, 0); });
+    else if (!overview) go(at);
+  };
+  /** The tools over what is on screen, which stays as it is. */
+  const showTools = () => {
+    if (presenting) try { localStorage.setItem(TOOLS_FOUND, '1'); } catch { /* Then they are pointed at again. */ }
+    setTool('select'); turn('edit');
+  };
+  const wanted = useCallback(() => mounted.current && modeRef.current !== 'page', []);
+  const enter = () => { askScreen(wanted); if (nodesRef.current.length) hideTools(); else showTools(); };
   const leave = () => {
-    // Back to the scale used for editing, which is the same for everything.
-    if (stops[step] && !overview) fly(stops[step].box, 0);
-    setPresenting(false); setTool('select'); setOverview(false); if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    edit(null);
+    // Back to the scale used for editing, unless someone chose another one.
+    const group = findGroups(nodesRef.current)[presenting ? step : lookingAt()];
+    if (group && !overview && (presenting || !moved.current)) fly(group.box, 0);
+    if (presenting) setOverview(false);
+    setTool('select'); turn('page');
   };
   const leaveRef = useRef(leave); leaveRef.current = leave;
   useEffect(() => {
+    if (!fullscreen) return;
+    const before = document.body.style.overflow; document.body.style.overflow = 'hidden';
+    const changed = () => { if (document.fullscreenElement) files.current = null; else if (!files.current) leaveRef.current(); };
+    const again = (e: Event) => {
+      if (!files.current || (e instanceof KeyboardEvent && e.key === 'Escape')) return;
+      // The page is in use, so that window is closed. What was pressed acts first: it may open it again, or leave.
+      files.current = 'chosen';
+      setTimeout(() => { if (files.current !== 'chosen') return; if (document.fullscreenElement) files.current = null; else askScreen(wanted); });
+    };
+    document.addEventListener('fullscreenchange', changed); window.addEventListener('pointerup', again, true); window.addEventListener('keydown', again, true);
+    return () => {
+      files.current = null; document.body.style.overflow = before;
+      document.removeEventListener('fullscreenchange', changed); window.removeEventListener('pointerup', again, true); window.removeEventListener('keydown', again, true);
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    };
+  }, [fullscreen, wanted]);
+  useEffect(() => {
     if (!presenting) return;
-    let entered = !!document.fullscreenElement, timer = 0, last = '';
-    const screenChange = () => { if (document.fullscreenElement) entered = true; else if (entered) leaveRef.current(); };
-    // The pointer only shows while it is being moved, and the tiny controls only when it goes to their corner.
+    let timer = 0, last = '', found = false;
+    // The pointer only shows while it is being moved, and the buttons only when it goes to the top. A finger touches there.
     const awake = (e: PointerEvent) => {
-      const at = `${e.screenX},${e.screenY}`, moved = !!last && last !== at; last = at;
-      if (!moved || e.pointerType === 'touch') return;
-      setIdle(false); setCorner(e.clientX > window.innerWidth - 200 && e.clientY > window.innerHeight - 90);
-      clearTimeout(timer); timer = window.setTimeout(() => setIdle(true), 1200);
+      const at = `${e.screenX},${e.screenY}`, moved = !!last && last !== at, top = e.clientY < TOP; last = at;
+      if (e.pointerType === 'touch' ? e.type !== 'pointerup' : !moved) return;
+      setIdle(false); setAtTop(top); clearTimeout(timer); timer = window.setTimeout(() => setIdle(true), top ? 3000 : 1200);
     };
     // Zooming waits for the camera to arrive, instead of stopping it on the way.
     const wait = (e: WheelEvent) => { if (flight.current && performance.now() < flight.current.until) { e.preventDefault(); e.stopPropagation(); } };
     const area = stage.current; area?.addEventListener('wheel', wait, { capture: true, passive: false });
-    setIdle(true); setCorner(false); document.body.classList.add('slides-presenting');
-    document.addEventListener('fullscreenchange', screenChange); window.addEventListener('pointermove', awake);
-    return () => { clearTimeout(timer); setIdle(false); area?.removeEventListener('wheel', wait, { capture: true }); document.body.classList.remove('slides-presenting'); document.removeEventListener('fullscreenchange', screenChange); window.removeEventListener('pointermove', awake); };
-  }, [presenting]);
+    // Until the tools were used once, the buttons are there for a while at the start. A finger cannot look for them.
+    try { found = !touch && !!localStorage.getItem(TOOLS_FOUND); } catch { /* Shown every time. */ }
+    setHint(!found); const hide = window.setTimeout(() => setHint(false), 5000);
+    setIdle(true); setAtTop(false); document.body.classList.add('slides-presenting');
+    window.addEventListener('pointermove', awake); window.addEventListener('pointerup', awake);
+    return () => { clearTimeout(timer); clearTimeout(hide); setIdle(false); setHint(false); area?.removeEventListener('wheel', wait, { capture: true }); document.body.classList.remove('slides-presenting'); window.removeEventListener('pointermove', awake); window.removeEventListener('pointerup', awake); };
+  }, [presenting, touch]);
   useEffect(() => {
     if (!presenting) return;
     const ids = stops[step]?.ids;
@@ -357,8 +416,10 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const resized = useRef((_size: { width: number; height: number }, _old: { width: number; height: number }) => {});
   resized.current = (size, old) => {
     if (presenting && !moved.current) { if (overview) seeAll(); else go(step, 0); return; }
-    const v = view.current, scale = (s: typeof size) => Math.min(s.width / 1920, s.height / 1080), zoom = Math.min(5, Math.max(.02, v.zoom * scale(size) / scale(old)));
-    void flow.setViewport({ x: size.width / 2 - (old.width / 2 - v.x) / v.zoom * zoom, y: size.height / 2 - (old.height / 2 - v.y) / v.zoom * zoom, zoom });
+    const scale = (s: typeof size) => Math.min(s.width / 1920, s.height / 1080);
+    const fitted = (v: Viewport) => { const zoom = Math.min(5, Math.max(.02, v.zoom * scale(size) / scale(old))); return { x: size.width / 2 - (old.width / 2 - v.x) / v.zoom * zoom, y: size.height / 2 - (old.height / 2 - v.y) / v.zoom * zoom, zoom }; };
+    if (back.current) back.current = fitted(back.current);
+    moveTo(fitted(target()), 0);
   };
   useEffect(() => {
     const target = stage.current;
@@ -387,6 +448,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     resume();
   };
   const clickStop = (e: { clientX: number; clientY: number; detail: number }, id?: string) => {
+    // Close to the buttons, a click that missed them does nothing.
+    if (spare(e) || atTop && !idle) return resume();
     const to = id ? stops.findIndex(s => s.ids.has(id)) : overview ? stops.indexOf(nearest(stops, point(e))!) : step;
     if (overview || to !== step) return go(to);
     if (step < stops.length - 1) return go(step + 1);
@@ -420,12 +483,13 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       const button = e.target instanceof Element && !!e.target.closest('button') && (e.key === 'Enter' || e.key === ' ');
       if (e.key === 'Escape') {
         if (drawing) toggleDrawing();
-        else if (presenting) leave();
-        else if (selection.length) deselect();
-        else setEditingFullscreen(false);
+        else if (selection.length && !presenting) deselect();
+        else if (fullscreen) leave();
         write(null); return;
       }
       if (button) return;
+      if (letter === 'f') { if (e.repeat) return; if (fullscreen) leave(); else enter(); return; }
+      if (letter === 'e' && fullscreen) { if (e.repeat) return; if (presenting) showTools(); else hideTools(); return; }
       if (letter === 'p') { toggleDrawing(); return; }
       if (letter === '0') { toggleAll(); return; }
       const forward = ['PageDown', 'ArrowRight', 'ArrowDown'].includes(e.key), backward = ['PageUp', 'ArrowLeft', 'ArrowUp'].includes(e.key), by = forward ? 1 : -1;
@@ -522,11 +586,11 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     else if (tool === 'select' && !e.shiftKey && !e.ctrlKey && !e.metaKey && nodesRef.current.filter(i => i.selected).length > 1) setItems(items => onlySelect(items, new Set([n.id])));
   });
   // Holding space moves the panel, even over the elements. On a phone, one finger on an empty place does.
-  const spaceHeld = useKeyPress('Space'), touch = window.matchMedia('(pointer: coarse)').matches;
+  const spaceHeld = useKeyPress('Space');
   // What the elements need. They are drawn again only when they change, and not every time something else moves.
   const forNodes = {
     mediaSize: useStable(mediaSize), checkpoint: useStable(checkpoint), edit: useStable(edit),
-    patch: useStable((id: string, text: string) => { const node = nodesRef.current.find(n => n.id === id); if (node) { setItems(items => reshape(items, node, { text })); reveal(new Set([id]), 0); } }),
+    patch: useStable((id: string, text: string) => { const node = nodesRef.current.find(n => n.id === id); if (node) { setItems(items => reshape(items, node, { text })); reveal(new Set([id]), 0, true); } }),
     scaleText: useStable((id: string, scale: number, fontSize: number) => setItems(items => items.map(n => n.id === id ? { ...n, data: { ...n.data, fontSize: Math.max(12, Math.min(MAX_FONT, Math.round(fontSize * scale * 10) / 10)) } } : n))),
     // After the panel has applied the new width, which would bring back the old height.
     widenText: useStable((id: string, width: number) => queueMicrotask(() => setItems(items => items.map(n => { if (n.id !== id) return n; const data = { ...n.data, autoWidth: false }, height = n.data.tight ? measureText(data, width)?.height : undefined; return { ...n, data, ...(height && { height, style: { ...n.style, height } }) }; })))),
@@ -536,26 +600,26 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
 
   /** After a click with the mouse, the space bar is for moving the panel and not for pressing the same button again. */
   const release = (e: ReactMouseEvent) => { const at = document.activeElement; if (e.detail && at instanceof HTMLButtonElement && e.currentTarget.contains(at)) at.blur(); };
+  const saving = <span role="status" className="slides-save-status text-xs text-muted-foreground">{uploading || status}</span>;
+  const steps = <><IconButton label="Desfazer" disabled={!history.current.length} onClick={undo}><Undo2 /></IconButton><IconButton label="Refazer" disabled={!future.current.length} onClick={redo}><Redo2 /></IconButton></>;
   const editor = <div className={`slides-editor ${fullscreen ? 'is-fullscreen' : ''} ${presenting ? 'is-presenting' : ''} ${presenting && idle && !drawing ? 'is-idle' : ''}`} data-testid="slides-editor" onClick={release}
     onDragOver={e => { if (!presenting) e.preventDefault(); }}
     onDrop={e => { if (presenting) return; e.preventDefault(); upload(e.dataTransfer.files, stage.current?.contains(e.target as Element) ? onLine(point(e)) : undefined); }}>
-    {!presenting && <header className="slides-header">
+    {!fullscreen && <header className="slides-header">
       <IconButton label="Voltar aos slides" disabled={!!uploading} onClick={async () => { if (await flush()) onBack(); }}><ArrowLeft /></IconButton>
       <input aria-label="Título da apresentação" maxLength={140} value={title} onChange={e => setTitle(e.target.value)} className="min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none" />
-      <span role="status" className="slides-save-status text-xs text-muted-foreground">{uploading || status}</span>
+      {saving}
       <IconButton label="Salvar agora" onClick={() => void flush()}><Save /></IconButton>
-      <IconButton label="Desfazer" disabled={!history.current.length} onClick={undo}><Undo2 /></IconButton>
-      <IconButton label="Refazer" disabled={!future.current.length} onClick={redo}><Redo2 /></IconButton>
-      <IconButton label={editingFullscreen ? 'Sair da edição em tela cheia' : 'Editar em tela cheia'} onClick={() => setEditingFullscreen(v => !v)}>{editingFullscreen ? <Minimize2 /> : <Maximize2 />}</IconButton>
-      <button type="button" className="slides-present silver-button" disabled={!nodes.length} onClick={present}><Play />Apresentar</button>
+      {steps}
+      <button type="button" className="slides-full silver-button" title="Tela cheia (F)" onClick={e => { if (!spare(e)) enter(); }}><Maximize2 />Tela cheia</button>
     </header>}
-    {!presenting && <div className="slides-quickbar" role="toolbar" aria-label="Adicionar ao slide">
+    {!presenting && <div ref={bar} className="slides-bar"><div className="slides-quickbar" role="toolbar" aria-label="Adicionar ao slide">
       <IconButton label="Selecionar e mover objetos (V)" active={tool === 'select'} onClick={() => setTool('select')}><MousePointer2 /></IconButton>
       <IconButton label="Mover painel (H)" active={tool === 'hand'} onClick={() => setTool('hand')}><Hand /></IconButton>
       <span className="slides-toolbar-divider" aria-hidden="true" />
       <button type="button" title="Texto (T)" onClick={() => addText()}><Type />Texto</button>
-      <button type="button" onClick={() => imageInput.current?.click()}><ImagePlus />Imagem</button>
-      <button type="button" onClick={() => videoInput.current?.click()}><Video />Vídeo</button>
+      <button type="button" onClick={() => choose(imageInput.current)}><ImagePlus />Imagem</button>
+      <button type="button" onClick={() => choose(videoInput.current)}><Video />Vídeo</button>
       <EmojiPicker icon={<Smile />} onPick={emoji => insert([create({ kind: 'emoji', emoji }, 300, 300)])} />
       <button type="button" title="Desenhar (P)" aria-pressed={tool === 'pencil'} onClick={toggleDrawing}><Pencil />Desenhar</button>
       <LogoPicker icon={<Shapes />} onPick={(icon, name) => insert([create({ kind: 'logo', icon, name }, 220, 220)])} />
@@ -567,7 +631,12 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
           <DropdownMenuSeparator /><DropdownMenuItem onSelect={() => setHelp(true)}><HelpCircle />Como usar</DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
-    </div>}
+    </div>
+    {fullscreen && <div className="slides-screen" role="toolbar" aria-label="Tela cheia">
+      {saving}{steps}
+      <button type="button" className="slides-textbutton" title="Esconder as ferramentas (E)" onClick={e => { if (!spare(e)) hideTools(); }}><EyeOff />Esconder ferramentas</button>
+      <button type="button" className="slides-full silver-button" title="Sair da tela cheia (Esc)" onClick={e => { if (!spare(e)) leave(); }}><Minimize2 />Sair da tela cheia</button>
+    </div>}</div>}
     <div ref={stage} className={`slides-stage is-${tool}`}
       onDoubleClick={e => { if (!presenting && tool === 'select' && e.target instanceof Element && e.target.classList.contains('react-flow__pane')) addText(point(e)); }}>
       <ReactFlow<SlideNodeType> nodes={nodes} edges={[]} nodeTypes={nodeTypes}
@@ -575,7 +644,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         onInit={openAt}
         onNodesChange={onNodesChange} onNodeDragStart={startDrag} onSelectionDragStart={startDrag}
         onMove={(_, v) => { view.current = v; repaint(); }}
-        onMoveStart={(e, v) => { if (!e) return; swipe.current = v; if (!presenting) { flight.current = null; setOverview(false); } }}
+        onMoveStart={(e, v) => { if (!e) return; swipe.current = v; if (!presenting) { flight.current = null; moved.current = true; setOverview(false); } }}
         onMoveEnd={(e, v) => { view.current = v; setViewport(v); if (!e) return; if (presenting && swipe.current) settle(swipe.current, v, e); swipe.current = null; }}
         nodesDraggable={!presenting && tool === 'select' && !spaceHeld} nodesConnectable={false} disableKeyboardA11y multiSelectionKeyCode={['Shift', 'Meta', 'Control']}
         elementsSelectable={!presenting && tool === 'select'} elevateNodesOnSelect={false}
@@ -600,10 +669,9 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         {presenting ? <span className="slides-step sr-only" aria-live="polite">{overview ? 'Tudo' : `${step + 1} / ${stops.length}`}</span>
           : drawing ? <Panel position="top-center"><div className="slides-selection" role="toolbar" aria-label="Opções do desenho"><Colors label="Cor do lápis" value={penColor} onChange={setPenColor} /><Thickness value={penWidth} onChange={setPenWidth} /><button type="button" className="slides-textbutton" onClick={toggleDrawing}>Pronto</button></div></Panel>
           : selection.length > 0 && !editing && <Panel position="top-center"><SelectionBar selection={selection} patch={patch} setTextSize={setTextSize} checkpoint={checkpoint} caption={caption} arrange={arrange} layer={layer} duplicate={duplicate} remove={remove} /></Panel>}
-        {presenting && corner && !idle && <Panel position="bottom-right"><div className="slides-mini" role="toolbar" aria-label="Apresentação">
-          <span>{overview ? stops.length : `${step + 1}/${stops.length}`}</span>
-          <button type="button" title="Lápis (P)" aria-label="Lápis" aria-pressed={drawing} onClick={toggleDrawing}><Pencil /></button>
-          <button type="button" title="Sair (Esc)" aria-label="Sair da apresentação" onClick={leave}><X /></button>
+        {presenting && (hint || atTop && !idle) && <Panel position="top-right"><div className="slides-mini" role="toolbar" aria-label="Tela cheia">
+          <button type="button" title="Editar em tela cheia (E)" onClick={e => { if (!spare(e)) showTools(); }}><SquarePen />Editar</button>
+          <button type="button" title="Sair da tela cheia (Esc)" onClick={e => { if (!spare(e)) leave(); }}><Minimize2 />Sair</button>
         </div></Panel>}
       </ReactFlow>
     </div>
@@ -614,17 +682,17 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       <li>O painel é livre e não tem fim. Arraste cada coisa para onde quiser.</li>
       <li>Texto, Imagem, Vídeo, Emoji e Logo entram na parte do painel que você está vendo, ao lado do que já está lá.</li>
       <li>Você também pode colar (Ctrl+V) ou arrastar arquivos, e dar dois cliques no fundo para escrever ali.</li>
-      <li>Em Desenhar, faça setas, círculos e rabiscos à mão, por cima de qualquer coisa. Aperte Esc quando terminar.</li>
+      <li>Em Desenhar, faça setas, círculos e rabiscos à mão, por cima de qualquer coisa. Aperte Pronto quando terminar.</li>
       <li>Para andar pelo painel, segure Espaço e arraste, ou use as setas do teclado. A roda do mouse dá zoom. Ver tudo (0) mostra o painel inteiro; aperte de novo para voltar.</li>
-      <li>Ao apresentar: clique, use as setas do teclado ou arraste para o lado para ir passando. O que está perto aparece junto e o que está longe aparece depois, sempre com o zoom certo. A tecla 0 mostra tudo, P liga o lápis e Esc sai. Nada aparece além do slide; leve o mouse ao canto de baixo, à direita, para ver o controle. No celular, arraste para baixo para sair.</li>
-      <li>Zoom na apresentação: roda do mouse ou as teclas + e -. A tela fica onde você deixar; passe adiante para voltar ao normal.</li>
-      <li>Vídeo na apresentação: clique nele para tocar ou pausar.</li>
+      <li>Tela cheia (F) mostra só o slide, a partir do que você está vendo. Clique, use as setas do teclado ou arraste para o lado para ir passando, sempre com o zoom certo. O que está perto aparece junto e o que está longe aparece depois. Esc sai.</li>
+      <li>Para editar em tela cheia, leve o mouse ao topo da tela e clique em Editar, ou aperte E. Aperte E de novo para esconder as ferramentas. No celular, toque no topo da tela.</li>
+      <li>Na tela cheia, a roda do mouse e as teclas + e - dão zoom, e a tela fica onde você deixar. Home volta para o começo, 0 mostra tudo, P liga o lápis e um clique no vídeo toca ou pausa. No celular, arraste para baixo para sair.</li>
       <li>Ctrl+Z desfaz. Tudo é salvo sozinho.</li>
     </ul></DialogContent></Dialog>
   </div>;
   void historyVersion; void viewport;
   return <SlideContext.Provider value={context}><div ref={placeholder} />{createPortal(editor, portalHost)}</SlideContext.Provider>;
 }
-// Keep one portal host stable so entering presentation never remounts the canvas or interrupts videos.
+// Keep one portal host stable so entering the full screen never remounts the canvas.
 
 export function SlidesEditor(props: Props) { return <ReactFlowProvider><Canvas {...props} /></ReactFlowProvider>; }

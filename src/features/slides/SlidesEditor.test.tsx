@@ -48,7 +48,7 @@ describe('SlidesEditor interaction and persistence', () => {
 
   it('adds a searchable logo in fullscreen, saves it and restores its identity after reopening', async () => {
     const { onSave, unmount } = setup();
-    fireEvent.click(screen.getByRole('button', { name: 'Editar em tela cheia' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
     fireEvent.click(screen.getByRole('button', { name: 'Logo' }));
     fireEvent.change(screen.getByLabelText('Buscar logos'), { target: { value: 'telegram' } });
     expect(screen.queryByRole('button', { name: 'Instagram' })).toBeNull();
@@ -56,7 +56,7 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(await screen.findByRole('img', { name: 'Telegram' })).toBeVisible();
     expect(screen.getByRole('img', { name: 'Telegram' })).toHaveAttribute('src', '/logos/telegram.svg');
     expect(screen.queryByLabelText('Cor do conteúdo')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Salvar agora' }));
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true });
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const data = onSave.mock.lastCall[1];
     expect(data.nodes[0].data).toMatchObject({ kind: 'logo', icon: 'telegram', background: 'transparent' });
@@ -166,22 +166,23 @@ describe('SlidesEditor interaction and persistence', () => {
     const { onSave } = setup();
     const canvas = screen.getByTestId('slides-editor');
     const previousOverflow = document.body.style.overflow;
-    fireEvent.click(screen.getByRole('button', { name: 'Editar em tela cheia' }));
+    // With nothing to show yet, the tools are already there.
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
     expect(canvas).toHaveClass('is-fullscreen');
     expect(canvas).not.toHaveClass('is-presenting');
     expect(document.body.style.overflow).toBe('hidden');
     fireEvent.click(screen.getByRole('button', { name: 'Texto' }));
-    const text = await screen.findByLabelText('Texto do slide');
-    fireEvent.change(text, { target: { value: 'Editado em tela cheia' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Sair da edição em tela cheia' }));
+    fireEvent.change(await screen.findByLabelText('Texto do slide'), { target: { value: 'Editado em tela cheia' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sair da tela cheia' }));
     expect(screen.getByTestId('slides-editor')).toBe(canvas);
-    expect(screen.getByLabelText('Texto do slide')).toBe(text);
+    expect(screen.queryByLabelText('Texto do slide')).toBeNull();
     expect(canvas).not.toHaveClass('is-fullscreen');
     expect(document.body.style.overflow).toBe(previousOverflow);
-    fireEvent.blur(text);
     fireEvent.click(screen.getByRole('button', { name: 'Salvar agora' }));
     await waitFor(() => expect(onSave.mock.lastCall[1].nodes[0].data.text).toBe('Editado em tela cheia'));
-    fireEvent.click(screen.getByRole('button', { name: 'Editar em tela cheia' }));
+    fireEvent.keyDown(window, { key: 'f' });
+    fireEvent.keyDown(window, { key: 'e' });
+    fireEvent.keyDown(window, { key: 'a', ctrlKey: true });
     // The first one only leaves the selected text.
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(canvas).toHaveClass('is-fullscreen');
@@ -273,7 +274,7 @@ describe('SlidesEditor interaction and persistence', () => {
     fireEvent.keyDown(window, { key: 'a', ctrlKey: true });
     fireEvent.click(await screen.findByRole('button', { name: 'Separar para mostrar um de cada vez' }));
     expect((await savedNodes(onSave, 2)).map(n => n.position.x)).toEqual([0, 1600]);
-    fireEvent.click(screen.getByRole('button', { name: 'Apresentar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
     expect(screen.getByText('1 / 2')).toBeInTheDocument();
   });
   it('does not keep a text that was left empty', async () => {
@@ -309,10 +310,11 @@ describe('SlidesEditor interaction and persistence', () => {
     fireEvent.blur(writing);
     expect((await savedNodes(onSave, 4)).slice(1).map(n => n.data.name)).toEqual(['a.png', 'b.png', 'c.png']);
   });
-  it('presents one thing after the other with the keyboard and clicks, with nothing else on screen, then goes back to editing', async () => {
+  it('shows one thing after the other in the full screen, with the keyboard and clicks and nothing else on screen', async () => {
+    localStorage.setItem('organizafyd:slides:tools-found', '1');
     const { onSave } = setup(undefined, [text('Um', 0), text('Dois', 3000), text('junto', 3500), text('Três', 6000)]);
     const canvas = screen.getByTestId('slides-editor'), pane = document.querySelector('.react-flow__pane')!;
-    fireEvent.click(screen.getByRole('button', { name: 'Apresentar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
     expect(canvas).toHaveClass('is-presenting', 'is-fullscreen');
     expect(screen.queryByRole('button', { name: 'Texto' })).toBeNull();
     expect(document.querySelector('.slides-header')).toBeNull();
@@ -341,15 +343,181 @@ describe('SlidesEditor interaction and persistence', () => {
     fireEvent.change(screen.getByLabelText('Título da apresentação'), { target: { value: 'Outro' } });
     expect(await savedNodes(onSave, 4)).toHaveLength(4);
   });
-  it('zooms the slide with the keyboard while presenting, instead of the whole page', async () => {
+  it('zooms the slide with the keyboard in the full screen, instead of the whole page', async () => {
     setup(); await write('Um');
     const press = (key: string, extra = {}) => { const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }); window.dispatchEvent(event); return event.defaultPrevented; };
     expect(press('+', { ctrlKey: true })).toBe(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Apresentar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
     expect(press('+')).toBe(true);
     expect(press('=', { ctrlKey: true })).toBe(true);
     expect(press('-', { ctrlKey: true })).toBe(true);
     expect(screen.getByText('1 / 1')).toBeInTheDocument();
+  });
+  it('has a single button for the full screen, and nothing else to present', async () => {
+    setup(undefined, [text('Um', 0)]);
+    expect(within(screen.getByTestId('slides-editor')).getAllByRole('button').filter(b => /tela cheia|apresentar/i.test(`${b.textContent} ${b.title}`)).map(b => b.textContent)).toEqual(['Tela cheia']);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Mais opções' }), { key: 'Enter' });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Como usar' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('Para editar em tela cheia');
+    expect(document.body.innerHTML).not.toMatch(/apresentar/i);
+  });
+  it('edits in the full screen: the tools come and go, and what is on screen does not move', async () => {
+    const { onSave } = setup(undefined, [text('Um', 0), text('Dois', 3000)]);
+    const canvas = screen.getByTestId('slides-editor'), view = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform;
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
+    await act(() => new Promise(requestAnimationFrame));
+    const before = view();
+    fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
+    expect(canvas).toHaveClass('is-fullscreen');
+    expect(canvas).not.toHaveClass('is-presenting');
+    expect(document.body).not.toHaveClass('slides-presenting');
+    for (const name of ['Texto', 'Imagem', 'Vídeo', 'Emoji', 'Desenhar', 'Logo', 'Desfazer', 'Esconder ferramentas', 'Sair da tela cheia']) expect(screen.getByRole('button', { name })).toBeVisible();
+    expect(view()).toBe(before);
+    fireEvent.doubleClick(screen.getByText('Um'));
+    const field = await screen.findByLabelText('Texto do slide');
+    // A letter that is being written is not a shortcut.
+    fireEvent.keyDown(field, { key: 'e' }); fireEvent.keyDown(field, { key: 'f' });
+    expect(canvas).toHaveClass('is-fullscreen');
+    expect(canvas).not.toHaveClass('is-presenting');
+    fireEvent.change(field, { target: { value: 'Corrigido' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Esconder ferramentas' }));
+    expect(canvas).toHaveClass('is-presenting');
+    expect(screen.getByText('Corrigido')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Texto' })).toBeNull();
+    fireEvent.keyDown(window, { key: 'e' });
+    expect(canvas).not.toHaveClass('is-presenting');
+    fireEvent.keyDown(window, { key: 'e' });
+    expect(canvas).toHaveClass('is-presenting');
+    fireEvent.keyDown(window, { key: 'f' });
+    expect(canvas).not.toHaveClass('is-fullscreen');
+    // On the page there are no tools to hide.
+    fireEvent.keyDown(window, { key: 'e' });
+    expect(canvas).not.toHaveClass('is-fullscreen');
+    expect((await savedNodes(onSave, 2))[0].data.text).toBe('Corrigido');
+  });
+  it('ignores the second half of a double click on a button that changed what is under the mouse', async () => {
+    setup(undefined, [text('Um', 0), text('Dois', 3000)]);
+    const canvas = screen.getByTestId('slides-editor'), press = (name: string, detail: number) => fireEvent.click(screen.getByRole('button', { name }), { detail });
+    press('Tela cheia', 1);
+    fireEvent.click(document.querySelector('.react-flow__pane')!, { detail: 2 });
+    expect(document.querySelector('.slides-step')).toHaveTextContent('1 / 2');
+    press('Editar', 1); press('Sair da tela cheia', 2);
+    expect(canvas).toHaveClass('is-fullscreen');
+    press('Sair da tela cheia', 1);
+    expect(canvas).not.toHaveClass('is-fullscreen');
+    press('Tela cheia', 2);
+    expect(canvas).not.toHaveClass('is-fullscreen');
+  });
+  it('starts the full screen from what is being looked at', async () => {
+    setup(undefined, [text('Um', 0), text('Dois', 3000), text('Três', 6000)]);
+    fireEvent.keyDown(window, { key: 'End' });
+    fireEvent.keyDown(window, { key: 'f' });
+    expect(screen.getByText('3 / 3')).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: 'Home' });
+    expect(screen.getByText('1 / 3')).toBeInTheDocument();
+  });
+  it('points at the tools of the full screen only until they were used once', async () => {
+    setup(undefined, [text('Um', 0)]);
+    const button = () => screen.queryByRole('button', { name: 'Editar' });
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(window, { key: 'f' });
+      expect(button()).toBeVisible();
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(button()).toBeNull();
+      fireEvent.keyDown(window, { key: 'f' }); fireEvent.keyDown(window, { key: 'f' });
+      fireEvent.click(button()!);
+      fireEvent.keyDown(window, { key: 'e' });
+      expect(button()).toBeNull();
+      // Then they show when the mouse goes to the top, and leave when it stops or goes away.
+      const mouse = (x: number, y: number) => act(() => { window.dispatchEvent(new MouseEvent('pointermove', { screenX: x, screenY: y, clientX: x, clientY: y })); });
+      mouse(500, 300); mouse(510, 310);
+      expect(button()).toBeNull();
+      mouse(700, 20);
+      expect(button()).toBeVisible();
+      mouse(700, 200);
+      expect(button()).toBeNull();
+      mouse(700, 20); act(() => { vi.advanceTimersByTime(3000); });
+      expect(button()).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+  describe('with a browser that has the full screen', () => {
+    let element: Element | null = null;
+    const change = (to: Element | null) => act(() => { element = to; document.dispatchEvent(new Event('fullscreenchange')); });
+    const ask = vi.fn(async () => change(document.documentElement)), exit = vi.fn(async () => change(null));
+    beforeEach(() => { element = null; ask.mockClear(); exit.mockClear(); Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => element }); Object.assign(document.documentElement, { requestFullscreen: ask }); Object.assign(document, { exitFullscreen: exit }); });
+    afterEach(() => { cleanup(); for (const [target, key] of [[document, 'fullscreenElement'], [document, 'exitFullscreen'], [document.documentElement, 'requestFullscreen']] as const) Reflect.deleteProperty(target, key); });
+    const start = async () => {
+      const all = setup(undefined, [text('Um', 0)]), canvas = screen.getByTestId('slides-editor');
+      fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' })); await act(async () => {});
+      expect(element).toBe(document.documentElement);
+      return { ...all, canvas };
+    };
+    it('leaves with the browser, which takes the Escape key for itself, and keeps what was being written', async () => {
+      const { canvas, onSave } = await start();
+      fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
+      fireEvent.doubleClick(screen.getByText('Um'));
+      fireEvent.change(await screen.findByLabelText('Texto do slide'), { target: { value: 'Pela metade' } });
+      change(null);
+      expect(canvas).not.toHaveClass('is-fullscreen');
+      expect(screen.queryByLabelText('Texto do slide')).toBeNull();
+      expect((await savedNodes(onSave, 1))[0].data.text).toBe('Pela metade');
+      expect(exit).not.toHaveBeenCalled();
+    });
+    it('gives the screen back when it leaves or is closed', async () => {
+      const { unmount } = await start();
+      fireEvent.keyDown(window, { key: 'f' });
+      expect(element).toBeNull();
+      fireEvent.keyDown(window, { key: 'f' }); await act(async () => {});
+      expect(element).not.toBeNull();
+      unmount();
+      expect(element).toBeNull();
+    });
+    it('goes on editing after a file is chosen, which takes the browser out of the full screen', async () => {
+      const { canvas } = await start();
+      const press = async (target: Element | Window, key?: string) => { if (key) fireEvent.keyDown(target, { key }); else { fireEvent.pointerUp(target); fireEvent.click(target as Element); } await act(() => new Promise(r => setTimeout(r))); };
+      fireEvent.keyDown(window, { key: 'e' }); ask.mockClear();
+      await press(screen.getByRole('button', { name: 'Imagem' })); change(null);
+      expect(canvas).toHaveClass('is-fullscreen');
+      expect(screen.getByRole('button', { name: 'Texto' })).toBeVisible();
+      expect(ask).not.toHaveBeenCalled();
+      // Choosing again is not the time to go back.
+      await press(screen.getByRole('button', { name: 'Vídeo' }));
+      expect(ask).not.toHaveBeenCalled();
+      await press(document.querySelector('.react-flow__pane')!);
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(element).not.toBeNull();
+      await press(document.querySelector('.react-flow__pane')!);
+      expect(ask).toHaveBeenCalledTimes(1);
+      // From then on, leaving is leaving again.
+      change(null);
+      expect(canvas).not.toHaveClass('is-fullscreen');
+    });
+    it('can leave right after choosing a file', async () => {
+      const { canvas } = await start();
+      fireEvent.keyDown(window, { key: 'e' });
+      fireEvent.click(screen.getByRole('button', { name: 'Imagem' })); change(null); ask.mockClear();
+      const button = screen.getByRole('button', { name: 'Sair da tela cheia' });
+      fireEvent.pointerUp(button); fireEvent.click(button); await act(() => new Promise(r => setTimeout(r)));
+      expect(canvas).not.toHaveClass('is-fullscreen');
+      expect(ask).not.toHaveBeenCalled();
+    });
+  });
+  it('does not disturb the full screen with a file that arrives late', async () => {
+    let arrive = (_: { src: string; storagePath: string }) => {};
+    const onSave = vi.fn().mockResolvedValue(true), onUpload = vi.fn(() => new Promise<{ src: string; storagePath: string }>(resolve => { arrive = resolve; }));
+    render(<SlidesEditor row={{ ...row(), data: { ...emptySlides(), nodes: [text('Um', 0)] } }} userId="tester" onSave={onSave} onBack={vi.fn()} onUpload={onUpload} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' })); fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
+    fireEvent.change(document.querySelector('input[accept^="video/"]')!, { target: { files: [new File(['x'], 'a.mp4', { type: 'video/mp4' })] } });
+    await waitFor(() => expect(onUpload).toHaveBeenCalled());
+    fireEvent.keyDown(window, { key: 'e' });
+    const view = document.querySelector<HTMLElement>('.react-flow__viewport')!, before = view.style.transform;
+    await act(async () => arrive({ src: 'https://example.com/a.mp4', storagePath: 'tester/slides/a.mp4' }));
+    act(() => { document.querySelector('video')?.dispatchEvent(new Event('error')); });
+    await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(2), { timeout: 4000 });
+    expect(screen.getByTestId('slides-editor')).toHaveClass('is-presenting');
+    expect(document.querySelector('.react-flow__node.selected')).toBeNull();
+    expect(view.style.transform).toBe(before);
   });
   it('groups the logos, finds them by other names and lets only the plain ones change color', async () => {
     const { onSave } = setup();
