@@ -4,32 +4,26 @@ import { Toaster as Sonner } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
-import { lazy, Suspense } from "react";
+import { Suspense } from "react";
 import { AuthProvider, useAuth } from "@/contexts/AuthContext";
 import { AppLayout } from "@/components/layout/AppLayout";
+import { AppLoading } from "@/components/common/AppLoading";
+import { lazyPage } from "@/lib/lazy-page";
 
-const Dashboard = lazy(() => import("./pages/Dashboard"));
-const Tarefas = lazy(() => import("./pages/Tarefas"));
-const Notas = lazy(() => import("./pages/Notas"));
-const Slides = lazy(() => import("./pages/Slides"));
-const MapasMentais = lazy(() => import("./pages/MapasMentais"));
-const Funis = lazy(() => import("./pages/Funis"));
-const Financeiro = lazy(() => import("./pages/Financeiro"));
-const LinksPage = lazy(() => import("./pages/LinksPage"));
-const Config = lazy(() => import("./pages/Config"));
-const Auth = lazy(() => import("./pages/Auth"));
-const ResetPassword = lazy(() => import("./pages/ResetPassword"));
-const NotFound = lazy(() => import("./pages/NotFound"));
+const Dashboard = lazyPage(() => import("./pages/Dashboard"));
+const Tarefas = lazyPage(() => import("./pages/Tarefas"));
+const Notas = lazyPage(() => import("./pages/Notas"));
+const Slides = lazyPage(() => import("./pages/Slides"));
+const MapasMentais = lazyPage(() => import("./pages/MapasMentais"));
+const Funis = lazyPage(() => import("./pages/Funis"));
+const Financeiro = lazyPage(() => import("./pages/Financeiro"));
+const LinksPage = lazyPage(() => import("./pages/LinksPage"));
+const Config = lazyPage(() => import("./pages/Config"));
+const Auth = lazyPage(() => import("./pages/Auth"));
+const ResetPassword = lazyPage(() => import("./pages/ResetPassword"));
+const NotFound = lazyPage(() => import("./pages/NotFound"));
 
 const queryClient = new QueryClient();
-
-function AppLoading() {
-  return (
-    <div className="flex min-h-[100dvh] items-center justify-center bg-background">
-      <div className="animate-pulse text-muted-foreground">Carregando...</div>
-    </div>
-  );
-}
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
