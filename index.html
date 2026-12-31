@@ -14,6 +14,31 @@
     <link rel="icon" type="image/png" href="/hotfy/fav-64.png" />
     <link rel="apple-touch-icon" sizes="192x192" href="/hotfy/h-192.png" />
     <link rel="manifest" href="/site.webmanifest" />
+    <script>
+      // For about a minute after a release not every server has the new files, and the app may not start. It is loaded
+      // again by itself, a few times. Once it is on screen, that is up to src/components/common/LoadAgain.tsx.
+      (function () {
+        var key = "organizafy:started-again", waiting = false;
+        addEventListener("error", function (event) {
+          var file = event.target, url = file.src || file.href || "", label = document.getElementById("app-preloader-label");
+          if (waiting || (!label && document.readyState !== "loading")) return;
+          // Only what the app cannot start without: other scripts may be blocked on purpose, and a preload is asked for again.
+          if (url.indexOf(location.origin + "/assets/") !== 0 || file.rel === "modulepreload") return;
+          waiting = true;
+          var times = 20;
+          try {
+            var last = JSON.parse(sessionStorage.getItem(key) || "[0,0]"), inARow = Date.now() - last[1] < 120000 ? last[0] : 0;
+            sessionStorage.setItem(key, JSON.stringify([inARow + 1, Date.now()]));
+            times = inARow;
+          } catch (blocked) { /* Without keeping count it could go on forever. */ }
+          if (times < 20) setTimeout(function () { location.reload(); }, times ? 3000 : 1000);
+          else if (label) {
+            document.querySelector(".app-preloader-spinner").remove();
+            label.innerHTML = 'Não foi possível carregar. <button type="button" onclick="location.reload()" style="color: #e9ecf6; text-decoration: underline;">Tentar de novo</button>';
+          }
+        }, true);
+      })();
+    </script>
   </head>
 
   <body>
@@ -26,7 +51,7 @@
             @media (prefers-reduced-motion: reduce) { .app-preloader-spinner { animation: none; } }
           </style>
           <div class="app-preloader-spinner"></div>
-          <span style="font-size: 13px; letter-spacing: 0.04em; color: #9aa1b5;">Carregando a Organizafy...</span>
+          <span id="app-preloader-label" style="font-size: 13px; letter-spacing: 0.04em; color: #9aa1b5;">Carregando a Organizafy...</span>
         </div>
       </div>
     </div>

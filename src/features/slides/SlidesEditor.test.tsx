@@ -528,7 +528,7 @@ describe('SlidesEditor interaction and persistence', () => {
     let arrive = (_: { src: string; storagePath: string }) => {};
     const onSave = vi.fn().mockResolvedValue(true), onUpload = vi.fn(() => new Promise<{ src: string; storagePath: string }>(resolve => { arrive = resolve; }));
     render(<SlidesEditor row={{ ...row(), data: { ...emptySlides(), nodes: [text('Um', 0)] } }} userId="tester" onSave={onSave} onBack={vi.fn()} onUpload={onUpload} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' })); fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' })); await act(() => new Promise(requestAnimationFrame)); fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
     fireEvent.change(document.querySelector('input[accept^="video/"]')!, { target: { files: [new File(['x'], 'a.mp4', { type: 'video/mp4' })] } });
     await waitFor(() => expect(onUpload).toHaveBeenCalled());
     fireEvent.keyDown(window, { key: 'e' });

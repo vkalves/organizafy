@@ -1,4 +1,5 @@
 import type { Database } from "@/integrations/supabase/types";
+import { countWrites } from "@/lib/pending-writes";
 import { withUploadTimeout } from "@/lib/storage/upload-fetch";
 
 export interface AwsUser {
@@ -1042,5 +1043,5 @@ export const awsClient = createAwsClient<Database>({
   region: metaEnv.VITE_AWS_REGION || "us-east-2",
   cognitoUserPoolId: metaEnv.VITE_AWS_COGNITO_USER_POOL_ID,
   cognitoClientId: metaEnv.VITE_AWS_COGNITO_CLIENT_ID,
-  fetch: withUploadTimeout((input, init) => fetch(input, init)),
+  fetch: countWrites(withUploadTimeout((input, init) => fetch(input, init))),
 });
