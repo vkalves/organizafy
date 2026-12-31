@@ -125,8 +125,6 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const flying = () => !!flight.current && performance.now() < flight.current.until;
   /** Someone zoomed or moved the view since it was last placed by itself: it stays where they left it. */
   const moved = useRef(false);
-  /** The element shown up close in a presentation where everything is together. */
-  const closeUp = useRef<string | null>(null);
   const moveTo = (to: Viewport, ms = duration) => {
     // Already there: nothing to wait for.
     if (Math.abs(view.current.zoom / to.zoom - 1) < .001 && Math.hypot(view.current.x - to.x, view.current.y - to.y) < 1) ms = 0;
@@ -183,7 +181,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const go = (index: number, ms = duration) => {
     const all = findGroups(nodesRef.current), to = Math.max(0, Math.min(all.length - 1, index));
     if (!all.length) return;
-    setStep(to); setOverview(false); closeUp.current = null;
+    setStep(to); setOverview(false);
     fly(all[to].box, ms, CLOSE_UP);
   };
 
@@ -345,6 +343,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     const all = findGroups(nodesRef.current), area = seen(), chosen = nodesRef.current.find(n => n.selected && touching(boxOf(n), area));
     return Math.max(0, all.indexOf((chosen ? all.find(g => g.ids.has(chosen.id)) : nearest(all, centerOf(area)))!));
   };
+  /** While presenting: what was last shown or, if someone moved the view away from it, what is there instead. */
+  const here = () => moved.current && !(stops[step] && touching(stops[step].box, seen())) ? lookingAt() : step;
   /** Nothing but the slide, starting from what was being looked at. */
   const hideTools = () => {
     edit(null);
@@ -363,7 +363,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const leave = () => {
     edit(null);
     // Back to the scale used for editing, unless someone chose another one.
-    const group = findGroups(nodesRef.current)[presenting ? step : lookingAt()];
+    const group = findGroups(nodesRef.current)[presenting ? here() : lookingAt()];
     if (group && !overview && (presenting || !moved.current)) fly(group.box, 0);
     if (presenting) setOverview(false);
     setTool('select'); turn('page');
@@ -438,7 +438,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     if (dx || dy || from.zoom !== to.zoom) moved.current = true;
     if (!stop || (from.zoom !== to.zoom && (e.type === 'wheel' || !flight.current))) { flight.current = null; return; }
     // On the way the zoom is still changing, but it counts as being there.
-    const closer = to.zoom / cameraFor(stop.box, screen(), CLOSE_UP).zoom, whole = flight.current ? !closeUp.current : closer < 1.005 && closer > .9;
+    const closer = to.zoom / cameraFor(stop.box, screen(), CLOSE_UP).zoom, whole = !!flight.current || (closer < 1.005 && closer > .9);
     // There is no button to leave, and a phone has no Esc key: a finger dragged down leaves.
     if ('changedTouches' in e && closer < 1.05 && dy > 110 && dy > 2 * Math.abs(dx)) return leave();
     if (!overview && whole && Math.abs(dx) >= 50 && Math.abs(dx) >= Math.abs(dy)) {
@@ -446,19 +446,6 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       if (stops[next]) return go(next, 450);
     }
     resume();
-  };
-  const clickStop = (e: { clientX: number; clientY: number; detail: number }, id?: string) => {
-    // Close to the buttons, a click that missed them does nothing.
-    if (spare(e) || atTop && !idle) return resume();
-    const to = id ? stops.findIndex(s => s.ids.has(id)) : overview ? stops.indexOf(nearest(stops, point(e))!) : step;
-    if (overview || to !== step) return go(to);
-    if (step < stops.length - 1) return go(step + 1);
-    // Nothing comes after the last one, so a click leaves the view alone, except to finish a trip that the press stopped.
-    if (stops.length > 1 || nodes.length < 2) return resume();
-    // With everything together, clicking shows one element up close and clicking again goes back.
-    if (moved.current || e.detail > 1) return resume();
-    const node = id && closeUp.current !== id ? nodes.find(n => n.id === id) : undefined;
-    if (node) { closeUp.current = node.id; fly(boxOf(node), duration, CLOSE_UP); } else if (closeUp.current) go(step); else resume();
   };
 
   useEffect(() => {
@@ -495,8 +482,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       const forward = ['PageDown', 'ArrowRight', 'ArrowDown'].includes(e.key), backward = ['PageUp', 'ArrowLeft', 'ArrowUp'].includes(e.key), by = forward ? 1 : -1;
       if (presenting) {
         if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); go(e.key === 'Home' ? 0 : stops.length - 1); }
-        else if (forward || e.key === ' ' || e.key === 'Enter') { e.preventDefault(); go(overview ? step : step + 1); }
-        else if (backward || e.key === 'Backspace') { e.preventDefault(); go(overview ? step : step - 1); }
+        else if (forward || e.key === ' ' || e.key === 'Enter') { e.preventDefault(); go(overview ? step : here() + 1); }
+        else if (backward || e.key === 'Backspace') { e.preventDefault(); go(overview ? step : here() - 1); }
         return;
       }
       const axis = e.key === 'ArrowUp' || e.key === 'ArrowDown' ? 'y' : 'x';
@@ -581,7 +568,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flow]);
   const clickNode = useStable((e: ReactMouseEvent, n: SlideNodeType) => {
-    if (presenting) { if (n.data.kind !== 'video') clickStop(e, n.id); else resume(); }
+    // A click on the slide never moves it. It only lets a trip go on, which the press of the mouse stopped.
+    if (presenting) resume();
     // A plain click picks one element out of a group.
     else if (tool === 'select' && !e.shiftKey && !e.ctrlKey && !e.metaKey && nodesRef.current.filter(i => i.selected).length > 1) setItems(items => onlySelect(items, new Set([n.id])));
   });
@@ -651,7 +639,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         panOnDrag={tool === 'hand' || presenting || touch ? true : [1, 2]}
         selectionOnDrag={!presenting && tool === 'select' && !touch} panActivationKeyCode={presenting ? null : 'Space'}
         zoomOnScroll zoomOnPinch zoomOnDoubleClick={false} deleteKeyCode={null} paneClickDistance={4}
-        onPaneClick={e => { write(null); if (presenting) clickStop(e); }}
+        onPaneClick={() => { write(null); if (presenting) resume(); }}
         onNodeClick={clickNode}
         style={{ backgroundColor: initial.data.background || '#000000' }} aria-label="Painel livre de slides">
         {initial.data.showGrid === true && !presenting && <Background color="hsl(0 0% 15%)" gap={26} size={1} />}
@@ -684,9 +672,9 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       <li>Você também pode colar (Ctrl+V) ou arrastar arquivos, e dar dois cliques no fundo para escrever ali.</li>
       <li>Em Desenhar, faça setas, círculos e rabiscos à mão, por cima de qualquer coisa. Aperte Pronto quando terminar.</li>
       <li>Para andar pelo painel, segure Espaço e arraste, ou use as setas do teclado. A roda do mouse dá zoom. Ver tudo (0) mostra o painel inteiro; aperte de novo para voltar.</li>
-      <li>Tela cheia (F) mostra só o slide, a partir do que você está vendo. Clique, use as setas do teclado ou arraste para o lado para ir passando, sempre com o zoom certo. O que está perto aparece junto e o que está longe aparece depois. Esc sai.</li>
+      <li>Tela cheia (F) mostra só o slide, a partir do que você está vendo. Use as setas do teclado ou arraste para o lado para ir passando, sempre com o zoom certo. O que está perto aparece junto e o que está longe aparece depois. Esc sai.</li>
       <li>Para editar em tela cheia, leve o mouse ao topo da tela e clique em Editar, ou aperte E. Aperte E de novo para esconder as ferramentas. No celular, toque no topo da tela.</li>
-      <li>Na tela cheia, a roda do mouse e as teclas + e - dão zoom, e a tela fica onde você deixar. Home volta para o começo, 0 mostra tudo, P liga o lápis e um clique no vídeo toca ou pausa. No celular, arraste para baixo para sair.</li>
+      <li>Na tela cheia, a roda do mouse e as teclas + e - dão zoom, e a tela fica onde você deixar. Clicar não mexe na tela, só toca ou pausa um vídeo. Home volta para o começo, 0 mostra tudo e P liga o lápis. No celular, arraste para baixo para sair.</li>
       <li>Ctrl+Z desfaz. Tudo é salvo sozinho.</li>
     </ul></DialogContent></Dialog>
   </div>;

@@ -310,10 +310,10 @@ describe('SlidesEditor interaction and persistence', () => {
     fireEvent.blur(writing);
     expect((await savedNodes(onSave, 4)).slice(1).map(n => n.data.name)).toEqual(['a.png', 'b.png', 'c.png']);
   });
-  it('shows one thing after the other in the full screen, with the keyboard and clicks and nothing else on screen', async () => {
+  it('shows one thing after the other in the full screen, with the keyboard and nothing else on screen', async () => {
     localStorage.setItem('organizafyd:slides:tools-found', '1');
     const { onSave } = setup(undefined, [text('Um', 0), text('Dois', 3000), text('junto', 3500), text('Três', 6000)]);
-    const canvas = screen.getByTestId('slides-editor'), pane = document.querySelector('.react-flow__pane')!;
+    const canvas = screen.getByTestId('slides-editor');
     fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
     expect(canvas).toHaveClass('is-presenting', 'is-fullscreen');
     expect(screen.queryByRole('button', { name: 'Texto' })).toBeNull();
@@ -325,7 +325,7 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(screen.getByText('1 / 3')).toHaveClass('sr-only');
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     expect(screen.getByText('2 / 3')).toBeVisible();
-    fireEvent.click(pane);
+    fireEvent.keyDown(window, { key: 'PageDown' });
     expect(screen.getByText('3 / 3')).toBeVisible();
     fireEvent.keyDown(window, { key: ' ' });
     expect(screen.getByText('3 / 3')).toBeVisible();
@@ -343,6 +343,30 @@ describe('SlidesEditor interaction and persistence', () => {
     fireEvent.change(screen.getByLabelText('Título da apresentação'), { target: { value: 'Outro' } });
     expect(await savedNodes(onSave, 4)).toHaveLength(4);
   });
+  it('never moves the slide with a click in the full screen: not on the panel, not on an element, not with everything on screen', async () => {
+    const camera = () => document.querySelector<HTMLElement>('.react-flow__viewport')!.style.transform, pass = (ms: number) => act(() => new Promise(resolve => setTimeout(resolve, ms)));
+    /** Click everywhere, once and twice, and wait enough for the camera to be somewhere else if it had left. */
+    const clicks = async (names: string[]) => {
+      const before = camera(), step = document.querySelector('.slides-step')!.textContent;
+      for (const target of [document.querySelector('.react-flow__pane')!, ...names.map(name => screen.getByText(name))]) for (const detail of [1, 2]) fireEvent.click(target, { detail, clientX: 500, clientY: 350 });
+      await pass(120);
+      expect(camera()).toBe(before); expect(document.querySelector('.slides-step')).toHaveTextContent(step!);
+    };
+    const names = ['Um', 'Dois', 'Três'], { unmount } = setup(undefined, names.map((name, i) => text(name, i * 3000)));
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' })); await pass(50);
+    await clicks(names);
+    fireEvent.keyDown(window, { key: 'ArrowRight' }); await pass(800);
+    expect(document.querySelector('.slides-step')).toHaveTextContent('2 / 3'); await clicks(names);
+    fireEvent.keyDown(window, { key: '0' }); await pass(800);
+    expect(document.querySelector('.slides-step')).toHaveTextContent('Tudo'); await clicks(names);
+    fireEvent.keyDown(window, { key: 'End' }); await pass(800);
+    expect(document.querySelector('.slides-step')).toHaveTextContent('3 / 3'); await clicks(names);
+    unmount();
+    // Everything close together, where a click used to show one of them up close.
+    setup(undefined, names.map((name, i) => text(name, i * 450)));
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' })); await pass(50);
+    expect(document.querySelector('.slides-step')).toHaveTextContent('1 / 1'); await clicks(names);
+  }, 15000);
   it('zooms the slide with the keyboard in the full screen, instead of the whole page', async () => {
     setup(); await write('Um');
     const press = (key: string, extra = {}) => { const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }); window.dispatchEvent(event); return event.defaultPrevented; };
@@ -398,10 +422,7 @@ describe('SlidesEditor interaction and persistence', () => {
   it('ignores the second half of a double click on a button that changed what is under the mouse', async () => {
     setup(undefined, [text('Um', 0), text('Dois', 3000)]);
     const canvas = screen.getByTestId('slides-editor'), press = (name: string, detail: number) => fireEvent.click(screen.getByRole('button', { name }), { detail });
-    press('Tela cheia', 1);
-    fireEvent.click(document.querySelector('.react-flow__pane')!, { detail: 2 });
-    expect(document.querySelector('.slides-step')).toHaveTextContent('1 / 2');
-    press('Editar', 1); press('Sair da tela cheia', 2);
+    press('Tela cheia', 1); press('Editar', 1); press('Sair da tela cheia', 2);
     expect(canvas).toHaveClass('is-fullscreen');
     press('Sair da tela cheia', 1);
     expect(canvas).not.toHaveClass('is-fullscreen');
