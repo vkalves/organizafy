@@ -59,6 +59,7 @@
 .slides-quickbar button:hover,.slides-quickbar button[aria-pressed=true]{background:hsl(var(--secondary));color:hsl(var(--foreground))}
 .slides-quickbar button:disabled{opacity:.4}
 .slides-quickbar svg{width:16px;height:16px}
+.slides-mute[aria-pressed=true] svg{color:#ff6b6b}
 .slides-selection-count{font-size:11px;color:hsl(var(--muted-foreground));margin-left:auto;white-space:nowrap}
 .slides-workspace{display:flex;flex:1;min-height:0;min-width:0}
 .slides-stage{min-width:0}
@@ -85,7 +86,7 @@
 .slides-editor .react-flow__panel.bottom.right{max-width:calc(100% - 24px)}
 .slides-tools .slides-tool{width:32px;height:36px}
 .slides-quickbar button:focus-visible,.slides-logo-grid button:focus-visible,.slides-element-list button:focus-visible{outline:2px solid hsl(var(--primary));outline-offset:-2px}
-@container(max-width:800px){.slides-help,.slides-selection-count{display:none}.slides-save-status{max-width:95px;font-size:10px}.slides-elements{width:175px}.slides-tools{flex-wrap:wrap;justify-content:flex-end}.slides-editor>.slides-properties{max-height:130px}}
+@container(max-width:800px){.slides-help,.slides-selection-count{display:none}.slides-save-status{max-width:95px;font-size:10px}.slides-elements{width:175px}.slides-quickbar{padding:8px 6px}.slides-quickbar>button{padding:8px}.slides-tools{flex-wrap:wrap;justify-content:flex-end}.slides-editor>.slides-properties{max-height:130px}}
 @container(max-width:500px){.slides-elements{width:140px;padding:8px}.slides-header{padding:8px;gap:5px}.slides-header>input{font-size:14px}.slides-save-status{max-width:70px;font-size:9px}.slides-header>button:last-child{padding:8px;font-size:12px}.slides-editor>.slides-properties{padding:6px;max-height:120px}.slide-font-range{width:80px}.slides-quickbar{padding:6px}.slides-quickbar>button{padding:8px}.slides-logo-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 
 /* Endless black panel. */
@@ -149,7 +150,7 @@
 .slides-editor .react-flow__panel:has(.slides-mini){margin:10px}
 .slides-mini{display:flex;align-items:center;gap:2px;padding:3px;border:1px solid #ffffff1f;border-radius:10px;background:#18181be6;color:#d4d4d8;font-size:12px;line-height:1}
 .slides-mini button{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:7px}
-.slides-mini svg{width:13px;height:13px}.slides-mini button:hover{color:#fff;background:#ffffff1f}
+.slides-mini svg{width:13px;height:13px}.slides-mini button:hover,.slides-mini button[aria-pressed=true]{color:#fff;background:#ffffff1f}
 @media(pointer:coarse){.slides-mini button{height:36px;padding:0 12px;font-size:13px}}
 body.slides-presenting [data-sonner-toaster],body.slides-presenting [role=region][aria-label^=Notifications]{display:none!important}
 .slides-editor .react-flow__attribution{background:none}.slides-editor .react-flow__attribution a{color:#52525b}
@@ -165,8 +166,8 @@ body.slides-presenting [data-sonner-toaster],body.slides-presenting [role=region
 .slides-bar{display:flex;align-items:center;flex-shrink:0;border-bottom:1px solid hsl(var(--border));background:hsl(var(--card))}
 .slides-bar>.slides-quickbar{flex:1;min-width:0;border:0;background:none}
 .slides-screen{display:flex;align-items:center;gap:4px;flex-shrink:0;padding-right:12px}
-.slides-screen .slides-textbutton{font-size:12px}
+.slides-screen .slides-textbutton{font-size:12px}.slides-screen .slides-save-status{max-width:130px}
 .slides-editor.is-fullscreen .slides-bar{position:absolute;inset:0 0 auto;z-index:20}
 .slides-editor.is-fullscreen:not(.is-presenting) .react-flow__panel.top{top:51px}
-@container(max-width:1150px){.slides-screen .slides-textbutton,.slides-screen .slides-full{width:36px;padding:0;gap:0;justify-content:center;font-size:0}}
-@container(max-width:760px){.slides-bar{flex-wrap:wrap-reverse}.slides-bar>.slides-quickbar{flex-basis:100%}.slides-screen{width:100%;justify-content:flex-end;padding:6px 6px 0}.slides-editor.is-fullscreen:not(.is-presenting) .react-flow__panel.top{top:92px}}
+@container(max-width:1360px){.slides-screen .slides-textbutton,.slides-screen .slides-full{width:36px;padding:0;gap:0;justify-content:center;font-size:0}}
+@container(max-width:1110px){.slides-bar{flex-wrap:wrap-reverse}.slides-bar>.slides-quickbar{flex-basis:100%}.slides-screen{width:100%;justify-content:flex-end;padding:6px 6px 0}.slides-editor.is-fullscreen:not(.is-presenting) .react-flow__panel.top{top:92px}}

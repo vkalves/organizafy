@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom';
 import { ReactFlow, ReactFlowProvider, Background, Panel, ViewportPortal, applyNodeChanges, useKeyPress, useReactFlow, type NodeChange, type Viewport } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { ArrowLeft, EyeOff, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Redo2, Save, Scan, Shapes, Smile, SquarePen, Type, Undo2, Video } from 'lucide-react';
+import { ArrowLeft, EyeOff, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Redo2, Save, Scan, Shapes, Smile, SquarePen, Type, Undo2, Video, Volume2, VolumeX } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
@@ -23,6 +23,8 @@ const COPY_TYPE = 'application/x-organizafy-slides';
 const NEW_TEXT = 'Escreva sua ideia';
 /** Kept in the browser once the tools of the full screen were used, so that nothing has to point at them anymore. */
 const TOOLS_FOUND = 'organizafyd:slides:tools-found';
+/** Kept in the browser, for every presentation: all the videos stay on mute until it is turned off. */
+const MUTED = 'organizafyd:slides:muted';
 /** The top of the screen, where the mouse finds the buttons while nothing but the slide is shown. */
 const TOP = 70;
 /** Not every browser has it, and without it the editor only fills the page. `still` tells if it is wanted when it arrives. */
@@ -61,6 +63,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const [idle, setIdle] = useState(false);
   const [atTop, setAtTop] = useState(false);
   const [hint, setHint] = useState(false);
+  const [muted, setMuted] = useState(() => { try { return !!localStorage.getItem(MUTED); } catch { return false; } });
   useLayoutEffect(() => {
     const parent = fullscreen ? document.body : placeholder.current;
     parent?.appendChild(portalHost);
@@ -479,6 +482,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       if (letter === 'e' && fullscreen) { if (e.repeat) return; if (presenting) showTools(); else hideTools(); return; }
       if (letter === 'p') { toggleDrawing(); return; }
       if (letter === '0') { toggleAll(); return; }
+      if (letter === 'm') { if (!e.repeat) toggleMuted(); return; }
       const forward = ['PageDown', 'ArrowRight', 'ArrowDown'].includes(e.key), backward = ['PageUp', 'ArrowLeft', 'ArrowUp'].includes(e.key), by = forward ? 1 : -1;
       if (presenting) {
         if (e.key === 'Home' || e.key === 'End') { e.preventDefault(); go(e.key === 'Home' ? 0 : stops.length - 1); }
@@ -544,6 +548,10 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     sketch.current = { id: node.id, strokes, color: penColor, width: penWidth };
     change(ns => near ? ns.map(n => n.id === node.id ? { ...node, zIndex: n.zIndex } : n) : [...ns, node]);
   };
+  const toggleMuted = () => {
+    setMuted(!muted);
+    try { if (muted) localStorage.removeItem(MUTED); else localStorage.setItem(MUTED, '1'); } catch { /* Then it lasts while this is open. */ }
+  };
   const toggleDrawing = () => { sketch.current = null; if (!drawing) deselect(); setTool(t => t === 'pencil' ? (presenting ? 'hand' : 'select') : 'pencil'); };
   /** The lines where the other things are, which do not change while something is dragged. */
   const lines = useRef<Box[] | null>(null);
@@ -584,7 +592,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     widenText: useStable((id: string, width: number) => queueMicrotask(() => setItems(items => items.map(n => { if (n.id !== id) return n; const data = { ...n.data, autoWidth: false }, height = n.data.tight ? measureText(data, width)?.height : undefined; return { ...n, data, ...(height && { height, style: { ...n.style, height } }) }; })))),
   };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const context = useMemo(() => ({ ...forNodes, presenting, editing }), [presenting, editing]);
+  const context = useMemo(() => ({ ...forNodes, presenting, editing, muted }), [presenting, editing, muted]);
 
   /** After a click with the mouse, the space bar is for moving the panel and not for pressing the same button again. */
   const release = (e: ReactMouseEvent) => { const at = document.activeElement; if (e.detail && at instanceof HTMLButtonElement && e.currentTarget.contains(at)) at.blur(); };
@@ -611,7 +619,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       <EmojiPicker icon={<Smile />} onPick={emoji => insert([create({ kind: 'emoji', emoji }, 300, 300)])} />
       <button type="button" title="Desenhar (P)" aria-pressed={tool === 'pencil'} onClick={toggleDrawing}><Pencil />Desenhar</button>
       <LogoPicker icon={<Shapes />} onPick={(icon, name) => insert([create({ kind: 'logo', icon, name }, 220, 220)])} />
-      <button type="button" className="ml-auto" title="Ver tudo (0)" aria-pressed={overview} disabled={!nodes.length} onClick={toggleAll}><Scan />Ver tudo</button>
+      <button type="button" className="slides-mute ml-auto" title="Deixar todos os vídeos no mudo (M)" aria-pressed={muted} onClick={toggleMuted}>{muted ? <VolumeX /> : <Volume2 />}Mudo</button>
+      <button type="button" title="Ver tudo (0)" aria-pressed={overview} disabled={!nodes.length} onClick={toggleAll}><Scan />Ver tudo</button>
       <DropdownMenu modal={false}><DropdownMenuTrigger asChild><button type="button" className="slides-tool" title="Mais opções" aria-label="Mais opções"><MoreHorizontal /></button></DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="slides-toolbar-dropdown z-[120]" onCloseAutoFocus={e => e.preventDefault()}>
           <DropdownMenuItem onSelect={() => { setLink(''); setLinkKind('image'); }}><Link2 />Imagem ou vídeo por link</DropdownMenuItem>
@@ -657,7 +666,10 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         {presenting ? <span className="slides-step sr-only" aria-live="polite">{overview ? 'Tudo' : `${step + 1} / ${stops.length}`}</span>
           : drawing ? <Panel position="top-center"><div className="slides-selection" role="toolbar" aria-label="Opções do desenho"><Colors label="Cor do lápis" value={penColor} onChange={setPenColor} /><Thickness value={penWidth} onChange={setPenWidth} /><button type="button" className="slides-textbutton" onClick={toggleDrawing}>Pronto</button></div></Panel>
           : selection.length > 0 && !editing && <Panel position="top-center"><SelectionBar selection={selection} patch={patch} setTextSize={setTextSize} checkpoint={checkpoint} caption={caption} arrange={arrange} layer={layer} duplicate={duplicate} remove={remove} /></Panel>}
-        {presenting && (hint || atTop && !idle) && <Panel position="top-right"><div className="slides-mini" role="toolbar" aria-label="Tela cheia">
+        {presenting && (hint || atTop && !idle) && <Panel position="top-right"><div className="slides-mini" role="toolbar" aria-label="Tela cheia"
+          // A finger at the top of the screen makes the buttons appear under it, and that touch is not for them.
+          onPointerDown={e => { e.currentTarget.dataset.pressed = 'true'; }} onClickCapture={e => { if (e.detail && !e.currentTarget.dataset.pressed) { e.stopPropagation(); release(e); } }}>
+          {nodes.some(n => n.data.kind === 'video') && <button type="button" className="slides-mute" title="Deixar todos os vídeos no mudo (M)" aria-label="Mudo" aria-pressed={muted} onClick={toggleMuted}>{muted ? <VolumeX /> : <Volume2 />}</button>}
           <button type="button" title="Editar em tela cheia (E)" onClick={e => { if (!spare(e)) showTools(); }}><SquarePen />Editar</button>
           <button type="button" title="Sair da tela cheia (Esc)" onClick={e => { if (!spare(e)) leave(); }}><Minimize2 />Sair</button>
         </div></Panel>}
@@ -675,6 +687,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
       <li>Tela cheia (F) mostra só o slide, a partir do que você está vendo. Use as setas do teclado ou arraste para o lado para ir passando, sempre com o zoom certo. O que está perto aparece junto e o que está longe aparece depois. Esc sai.</li>
       <li>Para editar em tela cheia, leve o mouse ao topo da tela e clique em Editar, ou aperte E. Aperte E de novo para esconder as ferramentas. No celular, toque no topo da tela.</li>
       <li>Na tela cheia, a roda do mouse e as teclas + e - dão zoom, e a tela fica onde você deixar. Clicar não mexe na tela, só toca ou pausa um vídeo. Home volta para o começo, 0 mostra tudo e P liga o lápis. No celular, arraste para baixo para sair.</li>
+      <li>Mudo (M) tira o som de todos os vídeos, em todas as apresentações, e continua assim até você desligar.</li>
       <li>Ctrl+Z desfaz. Tudo é salvo sozinho.</li>
     </ul></DialogContent></Dialog>
   </div>;

@@ -139,6 +139,19 @@ describe('video loading and drag area', () => {
     expect(screen.getByRole('status')).not.toHaveClass('nodrag');
     expect(screen.getByRole('button', { name: 'Tentar novamente' })).toHaveClass('nodrag');
   });
+  it('stays on mute while all the videos are, whatever its own controls say, and is then as it was before', () => {
+    const shown = (muted: boolean) => <VideoSlide src="https://example.com/video.mp4" presenting={false} muted={muted} />;
+    const { rerender } = render(shown(false)), player = screen.getByLabelText<HTMLVideoElement>('Vídeo do slide');
+    /** What the controls of the browser do. */
+    const control = (muted: boolean) => { player.muted = muted; fireEvent(player, new Event('volumechange')); };
+    expect(player.muted).toBe(false);
+    rerender(shown(true)); expect(player.muted).toBe(true);
+    control(false); expect(player.muted).toBe(true);
+    rerender(shown(false)); expect(player.muted).toBe(false);
+    control(true); rerender(shown(true)); rerender(shown(false));
+    expect(player.muted).toBe(true);
+    control(false); expect(player.muted).toBe(false);
+  });
   it('shows only the picture while presenting and plays or pauses with a click', async () => {
     render(<VideoSlide src="https://example.com/video.mp4" presenting />);
     const player = screen.getByLabelText('Vídeo do slide') as HTMLVideoElement;
