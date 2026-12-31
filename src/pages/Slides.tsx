@@ -64,7 +64,7 @@ export default function Slides() {
     <header className="page-header">
       <div>
         <h1 className="page-title">Slides</h1>
-        <p className="page-subtitle">Um painel livre para criar e apresentar do seu jeito.</p>
+        <p className="page-subtitle">Um painel livre para criar do seu jeito.</p>
       </div>
       <div className="page-actions">
         <button disabled={creating || importing || loading} onClick={() => void newBoard()} className="silver-button inline-flex h-10 items-center justify-center gap-2 rounded-[10px] px-4 text-sm font-medium disabled:opacity-50"><Plus className="h-4 w-4" />{creating ? 'Criando…' : 'Nova apresentação'}</button>
