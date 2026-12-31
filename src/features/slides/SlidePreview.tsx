@@ -1,5 +1,6 @@
 import { Video } from 'lucide-react';
 import { StaticContent } from './SlideContent';
+import { SlideImage } from './SlideImage';
 import { boundsOf, boxOf, findGroups } from './groups';
 import { textStyle } from './text';
 import type { SlideNode } from './types';
@@ -17,7 +18,7 @@ export function SlidePreview({ nodes: all }: { nodes: SlideNode[] }) {
       const d = node.data, { x, y, width, height } = boxOf(node);
       return <foreignObject key={node.id} x={x} y={y} width={width} height={height} style={{ overflow: 'visible' }}>
         <div style={{ width: '100%', height: '100%', ...(d.kind === 'text' && !d.tight && { height: 'auto', minHeight: '100%' }), overflow: d.kind === 'drawing' || d.kind === 'text' ? 'visible' : 'hidden', color: d.color, background: d.kind === 'shape' ? undefined : d.background }}>
-          {d.kind === 'image' && <img loading="lazy" src={d.src} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />}
+          {d.kind === 'image' && <SlideImage quiet lazy src={d.src} alt="" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />}
           {d.kind === 'text' && <div className={`slide-text ${d.tight ? 'is-tight' : ''}`} style={textStyle(d)}>{d.text}</div>}
           {d.kind === 'video' && <div style={{ display: 'grid', placeItems: 'center', height: '100%', background: '#18181b' }}><Video size={Math.min(width, height) / 3} /></div>}
           <StaticContent data={d} />

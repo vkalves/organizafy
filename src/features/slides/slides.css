@@ -36,6 +36,10 @@
 .slide-video-loading{position:absolute;inset:0 0 50px;display:flex;align-items:center;justify-content:center;pointer-events:none;color:#d4d4d8;font-size:12px;text-shadow:0 1px 4px #000}
 .slide-video-message{position:absolute;inset:0 0 48px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:12px;background:#09090bea;color:#e4e4e7;text-align:center;font-size:12px;line-height:1.4;overflow:auto}
 .slide-video-message button{display:flex;align-items:center;gap:6px;border:1px solid #52525b;border-radius:7px;padding:6px 10px;background:#27272a;flex-shrink:0}.slide-video-message button svg{width:13px;height:13px}
+.slide-video-message.is-image{inset:0;background:#18181b}
+/* An image that has not arrived yet, while editing. It takes a moment to appear, so that nothing blinks when they come fast. */
+.slide-late{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;background:#18181b;color:#a1a1aa;font-size:12px;animation:slide-late .3s 1s backwards}
+@keyframes slide-late{from{opacity:0}}
 
 .slides-tools .slides-tool{width:30px;height:32px;border-radius:7px;transition:background-color .15s,color .15s}
 .slides-tools .slides-tool svg{width:15px;height:15px;stroke-width:1.65}
@@ -150,6 +154,7 @@
 body.slides-presenting [data-sonner-toaster],body.slides-presenting [role=region][aria-label^=Notifications]{display:none!important}
 .slides-editor .react-flow__attribution{background:none}.slides-editor .react-flow__attribution a{color:#52525b}
 .slides-editor.is-presenting .react-flow__attribution{display:none}
+.slides-editor.is-presenting .slide-video{background:none}
 @container(max-width:800px){.slides-selection .slides-textbutton{font-size:11px;padding:0 7px}.slide-font-range{width:64px}}
 .slide-item.is-note{height:auto;min-height:100%;overflow:visible}
 .is-note .slide-text{height:auto;overflow:visible;field-sizing:content}

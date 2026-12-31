@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { useFile } from './loading';
+import { FileMessage } from './SlideImage';
 
 type Props = { src?: string; name?: string; presenting: boolean; onDimensions?: (width: number, height: number) => void };
 function videoErrorMessage(code?: number) {
@@ -8,58 +9,92 @@ function videoErrorMessage(code?: number) {
   return 'Não foi possível carregar o vídeo. Tente novamente ou adicione outro arquivo.';
 }
 
+/**
+ * The browser opens only six connections to the place where the files are, and a video that is downloaded to the end
+ * keeps one of them. So only some are. Of the others comes the beginning, which is enough to start at once.
+ */
+const WHOLE = 4;
+let whole = 0;
+
 export function VideoSlide({ src, name, presenting, onDimensions }: Props) {
   const player = useRef<HTMLVideoElement>(null);
-  const [state, setState] = useState<'loading' | 'ready' | 'error' | 'slow'>('loading');
+  const file = useFile(src, player, { later: true }), { state } = file;
+  const opening = state === 'waiting' || state === 'asked';
+  const [slow, setSlow] = useState(false);
   const [error, setError] = useState('');
-  const [attempt, setAttempt] = useState(0);
+  const [preload, setPreload] = useState<'auto' | 'metadata'>('metadata');
   useEffect(() => {
-    setState('loading'); setError('');
-    const timer = window.setTimeout(() => setState(current => current === 'loading' ? 'slow' : current), 20000);
+    if (whole >= WHOLE) return;
+    whole++; setPreload('auto');
+    return () => { whole--; };
+  }, []);
+  useEffect(() => {
+    setSlow(false);
+    if (state !== 'waiting' && state !== 'asked') return;
+    const timer = window.setTimeout(() => setSlow(true), 20000);
     return () => clearTimeout(timer);
-  }, [src, attempt]);
+  }, [state]);
   /** Playing, or asked to: a failure does not count as a pause. */
   const wanted = useRef(false);
   /** New addresses asked for without the video working again. */
   const tries = useRef(0);
+  /** Where it was when it failed. */
+  const place = useRef(0);
   /**
    * The address of the file expires some minutes after the video opens, and the browser needs it again to
    * go back to the beginning of a long video. Loading again gets a new address and goes on from the same place.
    */
   const renew = (video: HTMLVideoElement) => {
     const time = video.currentTime;
-    tries.current++; setState('loading'); setError('');
+    tries.current++; file.reloading();
     video.load(); video.currentTime = time;
     if (wanted.current) void video.play().catch(() => undefined);
   };
-  const toggle = () => { const video = player.current; if (!video) return; if (video.error) { wanted.current = true; tries.current = 0; renew(video); } else if (video.paused) void video.play().catch(() => undefined); else video.pause(); };
-  const retry = () => { setAttempt(a => a + 1); tries.current = 0; player.current?.load(); };
+  const retry = () => { tries.current = 0; file.ask(); };
+  const toggle = () => {
+    const video = player.current;
+    if (!video) return;
+    // It is not here: it plays as soon as it arrives.
+    if (!file.src || video.error) { wanted.current = true; retry(); }
+    else if (video.paused) void video.play().catch(() => undefined); else video.pause();
+  };
   return <div className="slide-video">
     <div className="slide-video-frame">
-      <video ref={player} className={presenting ? undefined : 'nodrag nopan nowheel'} src={src} controls={!presenting} playsInline preload="auto" aria-label={name || 'Vídeo do slide'}
+      <video ref={player} className={presenting ? undefined : 'nodrag nopan nowheel'} src={file.src} controls={!presenting} playsInline preload={preload} aria-label={name || 'Vídeo do slide'}
         onClick={() => { if (presenting) toggle(); }}
         onPlay={() => { wanted.current = true; }}
         onPause={e => { if (!e.currentTarget.error) wanted.current = false; }}
-        onLoadedMetadata={e => onDimensions?.(e.currentTarget.videoWidth, e.currentTarget.videoHeight)}
-        onLoadedData={e => {
-          onDimensions?.(e.currentTarget.videoWidth, e.currentTarget.videoHeight);
-          if (e.currentTarget.videoWidth > 0) setState('ready');
-          else { setError('Este arquivo não contém uma imagem de vídeo que o navegador consiga reproduzir. Use MP4 com vídeo H.264 e áudio AAC.'); setState('error'); }
+        onLoadedMetadata={e => {
+          const video = e.currentTarget;
+          onDimensions?.(video.videoWidth, video.videoHeight);
+          if (place.current > video.currentTime) video.currentTime = place.current;
+          place.current = 0;
+          // Not every browser goes on to the first picture by itself.
+          if (preload === 'metadata' && video.videoWidth) file.loaded();
         }}
-        onPlaying={() => { tries.current = 0; if (player.current?.videoWidth) setState('ready'); }}
+        onLoadedData={e => {
+          const video = e.currentTarget;
+          onDimensions?.(video.videoWidth, video.videoHeight);
+          if (!video.videoWidth) { setError('Este arquivo não contém uma imagem de vídeo que o navegador consiga reproduzir. Use MP4 com vídeo H.264 e áudio AAC.'); return file.broken(); }
+          file.loaded();
+          if (wanted.current && video.paused) void video.play().catch(() => undefined);
+        }}
+        onPlaying={() => { tries.current = 0; if (player.current?.videoWidth) file.loaded(); }}
         onSeeked={() => { tries.current = 0; }}
         onError={e => {
-          const video = e.currentTarget;
-          if (video.error?.code === 2 && video.readyState > 0 && tries.current < 2) return renew(video);
-          setError(videoErrorMessage(video.error?.code)); setState('error');
+          const video = e.currentTarget, code = video.error?.code;
+          if (code === 2 && video.readyState > 0 && tries.current < 2) return renew(video);
+          place.current = video.currentTime;
+          setError(videoErrorMessage(code));
+          // What arrived and cannot be read will not get better.
+          if (code === 3) file.broken(); else file.failed();
         }} />
       {/* The player keeps the mouse for itself, so this layer lets the video be dragged. Only its controls, at the bottom, stay out. */}
       {!presenting && <div className="slide-video-drag" data-testid="video-drag-area" onDoubleClick={toggle} />}
-      {!presenting && state === 'loading' && <div role="status" className="slide-video-loading">Carregando vídeo…</div>}
-      {!presenting && (state === 'error' || state === 'slow') && <div className="slide-video-message" role="status">
-        <p>{state === 'slow' ? 'O vídeo está demorando para abrir. Tente reproduzir ou carregar novamente.' : error}</p>
-        <button type="button" className="nodrag nopan" onClick={retry}><RefreshCw aria-hidden="true" />Tentar novamente</button>
-      </div>}
+      {!presenting && opening && !slow && <div role="status" className="slide-video-loading">Carregando vídeo…</div>}
+      {!presenting && (slow || !opening && state !== 'ready') && <FileMessage onRetry={retry}>
+        {slow ? 'O vídeo está demorando para abrir. Tente reproduzir ou carregar novamente.' : state === 'gone' ? 'Este arquivo não existe mais. Adicione o vídeo de novo.' : state === 'refused' ? videoErrorMessage(2) : error}
+      </FileMessage>}
     </div>
   </div>;
 }
