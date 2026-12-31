@@ -2,6 +2,7 @@ import { memo, useContext, useRef, type CSSProperties } from 'react';
 import { NodeResizeControl, NodeResizer, ResizeControlVariant, useStore, type NodeProps } from '@xyflow/react';
 import { SlideContext } from './context';
 import { StaticContent } from './SlideContent';
+import { SlideImage } from './SlideImage';
 import { textStyle } from './text';
 import { VideoSlide } from './VideoSlide';
 import type { SlideNode as SlideNodeType } from './types';
@@ -26,8 +27,8 @@ export const SlideNode = memo(function SlideNode({ id, data, selected, width, he
       {text && (ctx.editing === id && !ctx.presenting ?
         <textarea autoFocus aria-label="Texto do slide" rows={1} className={`nodrag nowheel ${className}`} value={data.text || ''} style={textStyle(data)} onFocus={e => e.target.select()} onChange={e => ctx.patch(id, e.target.value)} onBlur={() => ctx.edit(null)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') ctx.edit(null); }} /> :
         <div className={className} style={textStyle(data)}>{data.text}</div>)}
-      {data.kind === 'image' && <img draggable={false} src={data.src} alt={data.name || 'Imagem do slide'} onLoad={e => ctx.mediaSize(id, data.src, e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)} onError={e => { e.currentTarget.alt = 'Não foi possível carregar esta imagem'; }} />}
-      {data.kind === 'video' && <VideoSlide src={data.src} name={data.name} presenting={ctx.presenting} onDimensions={(w, h) => ctx.mediaSize(id, data.src, w, h)} />}
+      {data.kind === 'image' && <SlideImage key={data.src} src={data.src} alt={data.name || 'Imagem do slide'} quiet={ctx.presenting} onSize={(w, h) => ctx.mediaSize(id, data.src, w, h)} />}
+      {data.kind === 'video' && <VideoSlide key={data.src} src={data.src} name={data.name} presenting={ctx.presenting} onDimensions={(w, h) => ctx.mediaSize(id, data.src, w, h)} />}
       <StaticContent data={data} />
     </div>
   </>;

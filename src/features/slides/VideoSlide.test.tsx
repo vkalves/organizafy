@@ -1,12 +1,18 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoSlide } from './VideoSlide';
 
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+/** The video had its turn, and the browser was told where it is. */
+const turn = () => pass(30);
+const server = (answer: object) => vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 0, ...answer }));
 describe('video loading and drag area', () => {
-  it('loads the first frame and can be dragged from anywhere but the player controls', () => {
+  it('loads the first frame and can be dragged from anywhere but the player controls', async () => {
     render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
     const player = screen.getByLabelText('Vídeo do slide');
+    expect(player).not.toHaveAttribute('src'); await turn(); expect(player).toHaveAttribute('src', 'https://example.com/video.mp4');
     expect(player).toHaveAttribute('preload', 'auto');
     expect(player).toHaveClass('nodrag', 'nopan');
     expect(screen.getByTestId('video-drag-area').closest('.nodrag')).toBeNull();
@@ -24,18 +30,63 @@ describe('video loading and drag area', () => {
     fireEvent.loadedMetadata(player);
     expect(onDimensions).toHaveBeenCalledWith(1080, 1920);
   });
-  it('explains unsupported codecs and provides a reload button', () => {
-    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  it('explains unsupported codecs and provides a reload button', async () => {
+    server({ type: 'opaqueredirect' });
     render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
     const player = screen.getByLabelText('Vídeo do slide');
     Object.defineProperty(player, 'error', { value: { code: 4 } });
-    fireEvent.error(player);
+    await turn(); fireEvent.error(player);
+    // The browser says the same when the server refuses a file, so it is asked for again before blaming the file.
+    expect(screen.getByRole('status')).toHaveTextContent('Carregando vídeo');
+    await pass(1000); fireEvent.error(player); await pass(2000); fireEvent.error(player);
     expect(screen.getByRole('status')).toHaveTextContent('H.264');
     fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }));
-    expect(load).toHaveBeenCalledOnce();
     expect(screen.getByRole('status')).toHaveTextContent('Carregando vídeo');
+    expect(player).not.toHaveAttribute('src'); await turn(); expect(player).toHaveAttribute('src');
   });
-  it('gets a new address and goes on when the old one expires, without trying forever', () => {
+  it('explains at once what arrived and cannot be read', async () => {
+    render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
+    const player = screen.getByLabelText('Vídeo do slide');
+    Object.defineProperty(player, 'error', { value: { code: 3 } });
+    await turn(); fireEvent.error(player);
+    expect(screen.getByRole('status')).toHaveTextContent('H.264');
+  });
+  it('says when the file no longer exists', async () => {
+    server({ type: 'cors', status: 404 });
+    render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
+    await turn(); fireEvent.error(screen.getByLabelText('Vídeo do slide')); await pass(1000);
+    expect(screen.getByRole('status')).toHaveTextContent('não existe mais');
+  });
+  it('is asked for again by itself when it is refused, and plays as soon as it arrives if someone clicked on it', async () => {
+    const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    server({ type: 'cors', status: 503 });
+    render(<VideoSlide src="https://example.com/video.mp4" presenting />);
+    const player = screen.getByLabelText('Vídeo do slide');
+    await turn(); fireEvent.error(player); await pass(3000);
+    expect(player).not.toHaveAttribute('src');
+    fireEvent.click(player); expect(play).not.toHaveBeenCalled(); await turn();
+    expect(player).toHaveAttribute('src');
+    Object.defineProperty(player, 'videoWidth', { value: 1920 }); fireEvent.loadedData(player);
+    expect(play).toHaveBeenCalledOnce();
+  });
+  it('goes on from where it was when the connection fails in the middle', async () => {
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {}); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    server({ type: 'opaqueredirect' });
+    render(<VideoSlide src="https://example.com/video.mp4" presenting />);
+    const player = screen.getByLabelText('Vídeo do slide') as HTMLVideoElement;
+    await turn(); player.currentTime = 42;
+    Object.defineProperty(player, 'error', { value: { code: 4 } }); fireEvent.error(player);
+    player.currentTime = 0; await pass(1000); fireEvent.loadedMetadata(player);
+    expect(player.currentTime).toBe(42);
+  });
+  it('downloads to the end only some of the videos, and of the others the beginning', () => {
+    const { unmount } = render(<>{[1, 2, 3, 4, 5, 6].map(i => <VideoSlide key={i} name={`Vídeo ${i}`} src={`https://example.com/${i}.mp4`} presenting={false} />)}</>);
+    expect(screen.getAllByLabelText(/^Vídeo \d/).map(v => v.getAttribute('preload'))).toEqual(['auto', 'auto', 'auto', 'auto', 'metadata', 'metadata']);
+    unmount();
+    render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
+    expect(screen.getByLabelText('Vídeo do slide')).toHaveAttribute('preload', 'auto');
+  });
+  it('gets a new address and goes on when the old one expires, without trying forever', async () => {
     const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {}), play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
     render(<VideoSlide src="https://example.com/video.mp4" presenting />);
     const player = screen.getByLabelText('Vídeo do slide') as HTMLVideoElement;
@@ -43,20 +94,24 @@ describe('video loading and drag area', () => {
     Object.defineProperty(player, 'readyState', { value: 1 });
     Object.defineProperty(player, 'error', { get: () => failed });
     const expire = () => { failed = { code: 2 }; fireEvent.error(player); };
-    fireEvent.play(player); player.currentTime = 42;
+    await turn(); fireEvent.play(player); player.currentTime = 42;
     expire();
     expect(load).toHaveBeenCalledTimes(1); expect(play).toHaveBeenCalledTimes(1); expect(player.currentTime).toBe(42);
     fireEvent.playing(player); expire(); expire(); expire();
-    expect(load).toHaveBeenCalledTimes(3);
-    fireEvent.click(player);
-    expect(load).toHaveBeenCalledTimes(4); expect(play).toHaveBeenCalledTimes(4);
+    expect(load).toHaveBeenCalledTimes(3); expect(play).toHaveBeenCalledTimes(3);
+    // From there on it takes its turn like the others, and a click makes it sooner.
+    expect(player).not.toHaveAttribute('src');
+    fireEvent.click(player); await turn();
+    expect(player).toHaveAttribute('src');
+    Object.defineProperty(player, 'videoWidth', { value: 1920 }); fireEvent.loadedMetadata(player); fireEvent.loadedData(player);
+    expect(player.currentTime).toBe(42); expect(play).toHaveBeenCalledTimes(4);
   });
-  it('does not start a paused video when its address expires', () => {
+  it('does not start a paused video when its address expires', async () => {
     const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {}), play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue();
     render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
     const player = screen.getByLabelText('Vídeo do slide');
     Object.defineProperty(player, 'readyState', { value: 1 });
-    fireEvent.play(player); fireEvent.pause(player);
+    await turn(); fireEvent.play(player); fireEvent.pause(player);
     Object.defineProperty(player, 'error', { value: { code: 2 } });
     fireEvent.error(player);
     expect(load).toHaveBeenCalledOnce(); expect(play).not.toHaveBeenCalled();
@@ -73,24 +128,24 @@ describe('video loading and drag area', () => {
     expect(screen.queryByTestId('video-drag-area')).toBeNull();
     expect(screen.getByLabelText('Vídeo do slide')).toBe(player);
   });
-  it('plays with a double click while editing and can still be dragged when the file fails', () => {
+  it('plays with a double click while editing and can still be dragged when the file fails', async () => {
     render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
     const player = screen.getByLabelText('Vídeo do slide') as HTMLVideoElement, play = vi.spyOn(player, 'play').mockResolvedValue();
-    fireEvent.click(screen.getByTestId('video-drag-area'));
+    await turn(); fireEvent.click(screen.getByTestId('video-drag-area'));
     expect(play).not.toHaveBeenCalled();
     fireEvent.doubleClick(screen.getByTestId('video-drag-area'));
     expect(play).toHaveBeenCalledOnce();
-    fireEvent.error(player);
+    Object.defineProperty(player, 'error', { value: { code: 3 } }); fireEvent.error(player);
     expect(screen.getByRole('status')).not.toHaveClass('nodrag');
     expect(screen.getByRole('button', { name: 'Tentar novamente' })).toHaveClass('nodrag');
   });
-  it('shows only the picture while presenting and plays or pauses with a click', () => {
+  it('shows only the picture while presenting and plays or pauses with a click', async () => {
     render(<VideoSlide src="https://example.com/video.mp4" presenting />);
     const player = screen.getByLabelText('Vídeo do slide') as HTMLVideoElement;
     const play = vi.spyOn(player, 'play').mockResolvedValue(), pause = vi.spyOn(player, 'pause').mockImplementation(() => undefined);
     expect(player.controls).toBe(false);
     expect(screen.queryByRole('status')).toBeNull();
-    fireEvent.click(player);
+    await turn(); fireEvent.click(player);
     expect(play).toHaveBeenCalledOnce();
     vi.spyOn(player, 'paused', 'get').mockReturnValue(false);
     fireEvent.click(player);
