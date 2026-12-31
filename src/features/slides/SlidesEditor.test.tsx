@@ -419,9 +419,47 @@ describe('SlidesEditor interaction and persistence', () => {
     expect(canvas).not.toHaveClass('is-fullscreen');
     expect((await savedNodes(onSave, 2))[0].data.text).toBe('Corrigido');
   });
+  it('keeps all the videos on mute, in every presentation and after closing, until it is turned off', async () => {
+    const video = (id: string, x: number): SlideNode => ({ ...text(id, x), data: { ...text(id, x).data, kind: 'video', src: `https://example.com/${id}.mp4` } });
+    const muted = () => [...document.querySelectorAll('video')].map(v => v.muted), mute = () => screen.getByRole('button', { name: 'Mudo' });
+    const first = setup(undefined, [video('a', 0), video('b', 3000), text('Um', 6000)]);
+    expect(muted()).toEqual([false, false]); expect(mute()).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(mute());
+    expect(muted()).toEqual([true, true]); expect(mute()).toHaveAttribute('aria-pressed', 'true');
+    // The same in the full screen, with a button among the others or with the keyboard.
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
+    expect(muted()).toEqual([true, true]); expect(within(screen.getByRole('toolbar', { name: 'Tela cheia' })).getByRole('button', { name: 'Mudo' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.keyDown(window, { key: 'm' }); expect(muted()).toEqual([false, false]);
+    fireEvent.keyDown(window, { key: 'M' }); expect(muted()).toEqual([true, true]);
+    fireEvent.keyDown(window, { key: 'm', repeat: true }); expect(muted()).toEqual([true, true]);
+    first.unmount(); expect(first.onSave).not.toHaveBeenCalled();
+    const second = setup(undefined, [video('c', 0)]);
+    expect(muted()).toEqual([true]); expect(mute()).toHaveAttribute('aria-pressed', 'true');
+    await write('mmm'); expect(muted()).toEqual([true]);
+    fireEvent.click(mute()); expect(muted()).toEqual([false]);
+    second.unmount(); setup();
+    expect(mute()).toHaveAttribute('aria-pressed', 'false');
+  });
+  it('does not press a button with the touch that only made it appear', async () => {
+    const node = text('a', 0);
+    setup(undefined, [{ ...node, data: { ...node.data, kind: 'video', src: 'https://example.com/a.mp4' } }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
+    const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }), { detail: 1 }), muted = () => document.querySelector('video')!.muted;
+    // Nor does it stay chosen, for the space bar to press it.
+    screen.getByRole('button', { name: 'Mudo' }).focus(); press('Mudo'); expect(document.body).toHaveFocus();
+    press('Editar'); press('Sair');
+    expect(muted()).toBe(false); expect(screen.getByTestId('slides-editor')).toHaveClass('is-presenting');
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Mudo' })); press('Mudo');
+    expect(muted()).toBe(true);
+  });
+  it('has nothing about sound among the buttons of the full screen when there is no video', async () => {
+    setup(undefined, [text('Um', 0)]);
+    fireEvent.click(screen.getByRole('button', { name: 'Tela cheia' }));
+    expect(within(screen.getByRole('toolbar', { name: 'Tela cheia' })).getAllByRole('button').map(b => b.textContent)).toEqual(['Editar', 'Sair']);
+  });
   it('ignores the second half of a double click on a button that changed what is under the mouse', async () => {
     setup(undefined, [text('Um', 0), text('Dois', 3000)]);
-    const canvas = screen.getByTestId('slides-editor'), press = (name: string, detail: number) => fireEvent.click(screen.getByRole('button', { name }), { detail });
+    const canvas = screen.getByTestId('slides-editor'), press = (name: string, detail: number) => { const button = screen.getByRole('button', { name }); fireEvent.pointerDown(button); fireEvent.click(button, { detail }); };
     press('Tela cheia', 1); press('Editar', 1); press('Sair da tela cheia', 2);
     expect(canvas).toHaveClass('is-fullscreen');
     press('Sair da tela cheia', 1);

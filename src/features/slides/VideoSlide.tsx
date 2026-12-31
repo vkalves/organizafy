@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useFile } from './loading';
 import { FileMessage } from './SlideImage';
 
-type Props = { src?: string; name?: string; presenting: boolean; onDimensions?: (width: number, height: number) => void };
+type Props = { src?: string; name?: string; presenting: boolean; muted?: boolean; onDimensions?: (width: number, height: number) => void };
 function videoErrorMessage(code?: number) {
   if (code === 2) return 'Não foi possível baixar o vídeo. Confira sua conexão e tente novamente.';
   if (code === 3 || code === 4) return 'O navegador não conseguiu reproduzir este arquivo. Use MP4 com vídeo H.264 e áudio AAC.';
@@ -16,7 +16,7 @@ function videoErrorMessage(code?: number) {
 const WHOLE = 4;
 let whole = 0;
 
-export function VideoSlide({ src, name, presenting, onDimensions }: Props) {
+export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props) {
   const player = useRef<HTMLVideoElement>(null);
   const file = useFile(src, player, { later: true }), { state } = file;
   const opening = state === 'waiting' || state === 'asked';
@@ -34,6 +34,14 @@ export function VideoSlide({ src, name, presenting, onDimensions }: Props) {
     const timer = window.setTimeout(() => setSlow(true), 20000);
     return () => clearTimeout(timer);
   }, [state]);
+  // With all the videos on mute this one stays so, whatever its own controls say. After that it is as it was before.
+  useEffect(() => {
+    const video = player.current;
+    if (!video || !muted) return;
+    const before = video.muted, keep = () => { video.muted = true; };
+    keep(); video.addEventListener('volumechange', keep);
+    return () => { video.removeEventListener('volumechange', keep); if (video.isConnected) video.muted = before; };
+  }, [muted]);
   /** Playing, or asked to: a failure does not count as a pause. */
   const wanted = useRef(false);
   /** New addresses asked for without the video working again. */
