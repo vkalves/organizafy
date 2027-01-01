@@ -28,10 +28,13 @@ const TOOLS_FOUND = 'organizafyd:slides:tools-found';
 const MUTED = 'organizafyd:slides:muted';
 /** The top of the screen, where the mouse finds the buttons while nothing but the slide is shown. */
 const TOP = 70;
+const MIN_ZOOM = .02, MAX_ZOOM = 5;
 /** Not every browser has it, and without it the editor only fills the page. `still` tells if it is wanted when it arrives. */
 const askScreen = (still: () => boolean) => void document.documentElement.requestFullscreen?.().then(() => { if (!still()) void document.exitFullscreen().catch(() => undefined); }, () => undefined);
 const typing = (target: EventTarget | null) => target instanceof Element && !!target.closest('input:not([type=range],[type=color]),textarea,select,[contenteditable=true],[role=dialog],[role=menu]');
 const easing = (t: number) => t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+/** For when the camera is already moving, so that it does not seem to stop and start again. */
+const arriving = (t: number) => 1 - (1 - t) ** 3;
 const onlySelect = (items: SlideNodeType[], ids: Set<string>) => items.map(n => !!n.selected === ids.has(n.id) ? n : { ...n, selected: ids.has(n.id) });
 const copies = (items: SlideNodeType[]) => cleanNodes(items).map(n => ({ ...n, id: crypto.randomUUID() }));
 /** Always the same function, doing what the last one given would do, so that nothing is drawn again because of it. */
@@ -129,19 +132,25 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
   const flying = () => !!flight.current && performance.now() < flight.current.until;
   /** Someone zoomed or moved the view since it was last placed by itself: it stays where they left it. */
   const moved = useRef(false);
-  const moveTo = (to: Viewport, ms = duration) => {
+  const moveTo = (to: Viewport, ms = duration, ease = easing) => {
     // Already there: nothing to wait for.
     if (Math.abs(view.current.zoom / to.zoom - 1) < .001 && Math.hypot(view.current.x - to.x, view.current.y - to.y) < 1) ms = 0;
     const trip = ms ? { to, until: performance.now() + ms } : null;
     flight.current = trip;
     if (trip) setTimeout(() => { if (flight.current === trip && Math.abs(view.current.zoom / to.zoom - 1) < .01 && Math.abs(view.current.x - to.x) < 2) flight.current = null; }, ms + 60);
-    void flow.setViewport(to, { duration: ms, ease: easing, interpolate: 'linear' });
+    void flow.setViewport(to, { duration: ms, ease, interpolate: 'linear' });
   };
   const fly = (box: Box, ms = duration, closest?: number) => {
     const size = screen(), { x, y, zoom } = cameraFor(box, size, closest);
     moved.current = false;
     moveTo({ x: size.width / 2 - x * zoom, y: size.height / 2 - y * zoom, zoom }, ms);
   };
+  /** Zooms while the camera is still on its way: it goes on to the same place, but closer or farther. `x` and `y` are what stays still on screen. */
+  const zoomOnTheWay = useStable((by: number, x: number, y: number) => {
+    const { to, until } = flight.current!, zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, to.zoom * by));
+    moved.current = true;
+    moveTo({ x: x - (x - to.x) * zoom / to.zoom, y: y - (y - to.y) * zoom / to.zoom, zoom }, Math.max(180, until - performance.now()), arriving);
+  });
   const resume = () => { if (flight.current) moveTo(flight.current.to, 300); };
   /** Where the camera is, or where it will be when it arrives. */
   const target = () => flying() ? flight.current!.to : view.current;
@@ -155,7 +164,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
     if (!box || modeRef.current === 'slide') return;
     // What is being written has to be readable.
     if (items.some(n => n.id === editingRef.current && n.data.fontSize * from.zoom < 16)) return fly(box, ms);
-    const side = Math.min(40, width * .05), top = 64 + (modeRef.current === 'edit' ? bar.current?.getBoundingClientRect().height ?? 0 : 0), zoom = Math.max(.02, Math.min(from.zoom, (width - 2 * side) / box.width, (height - top - side) / box.height));
+    const side = Math.min(40, width * .05), top = 64 + (modeRef.current === 'edit' ? bar.current?.getBoundingClientRect().height ?? 0 : 0), zoom = Math.max(MIN_ZOOM, Math.min(from.zoom, (width - 2 * side) / box.width, (height - top - side) / box.height));
     const x = width / 2 - (width / 2 - from.x) * zoom / from.zoom, y = height / 2 - (height / 2 - from.y) * zoom / from.zoom;
     const inside = (start: number, size: number, low: number, high: number) => start < low ? low - start : start + size > high ? high - start - size : 0;
     const dx = inside(x + box.x * zoom, box.width * zoom, side, width - side), dy = inside(y + box.y * zoom, box.height * zoom, top, height - side);
@@ -442,16 +451,21 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
       if (e.pointerType === 'touch' ? e.type !== 'pointerup' : !moved) return;
       setIdle(false); setAtTop(top); clearTimeout(timer); timer = window.setTimeout(() => setIdle(true), top ? 3000 : 1200);
     };
-    // Zooming waits for the camera to arrive, instead of stopping it on the way.
-    const wait = (e: WheelEvent) => { if (flight.current && performance.now() < flight.current.until) { e.preventDefault(); e.stopPropagation(); } };
-    const area = stage.current; area?.addEventListener('wheel', wait, { capture: true, passive: false });
+    // Zooming does not stop the camera on the way, which would leave it between two things.
+    const area = stage.current, wheel = (e: WheelEvent) => {
+      if (!flight.current || performance.now() >= flight.current.until) return;
+      e.preventDefault(); e.stopPropagation();
+      const { left, top } = area!.getBoundingClientRect();
+      zoomOnTheWay(2 ** (-e.deltaY * (e.deltaMode === 1 ? .05 : e.deltaMode ? 1 : .002)), e.clientX - left, e.clientY - top);
+    };
+    area?.addEventListener('wheel', wheel, { capture: true, passive: false });
     // Until the tools were used once, the buttons are there for a while at the start. A finger cannot look for them.
     try { found = !touch && !!localStorage.getItem(TOOLS_FOUND); } catch { /* Shown every time. */ }
     setHint(!found); const hide = window.setTimeout(() => setHint(false), 5000);
     setIdle(true); setAtTop(false); document.body.classList.add('slides-presenting');
     window.addEventListener('pointermove', awake); window.addEventListener('pointerup', awake);
-    return () => { clearTimeout(timer); clearTimeout(hide); setIdle(false); setHint(false); area?.removeEventListener('wheel', wait, { capture: true }); document.body.classList.remove('slides-presenting'); window.removeEventListener('pointermove', awake); window.removeEventListener('pointerup', awake); };
-  }, [presenting, touch]);
+    return () => { clearTimeout(timer); clearTimeout(hide); setIdle(false); setHint(false); area?.removeEventListener('wheel', wheel, { capture: true }); document.body.classList.remove('slides-presenting'); window.removeEventListener('pointermove', awake); window.removeEventListener('pointerup', awake); };
+  }, [presenting, touch, zoomOnTheWay]);
   useEffect(() => {
     if (!presenting) return;
     const ids = stops[step]?.ids;
@@ -464,7 +478,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
   resized.current = (size, old) => {
     if (presenting && !moved.current) { if (overview) seeAll(); else go(step, 0); return; }
     const scale = (s: typeof size) => Math.min(s.width / 1920, s.height / 1080);
-    const fitted = (v: Viewport) => { const zoom = Math.min(5, Math.max(.02, v.zoom * scale(size) / scale(old))); return { x: size.width / 2 - (old.width / 2 - v.x) / v.zoom * zoom, y: size.height / 2 - (old.height / 2 - v.y) / v.zoom * zoom, zoom }; };
+    const fitted = (v: Viewport) => { const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, v.zoom * scale(size) / scale(old))); return { x: size.width / 2 - (old.width / 2 - v.x) / v.zoom * zoom, y: size.height / 2 - (old.height / 2 - v.y) / v.zoom * zoom, zoom }; };
     if (back.current) back.current = fitted(back.current);
     moveTo(fitted(target()), 0);
   };
@@ -501,8 +515,9 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
       const command = e.ctrlKey || e.metaKey, letter = e.key.toLowerCase();
       // Zooms the slide and not the page, which would put everything back in its place.
       if (presenting && !e.altKey && ['+', '=', '-', '_'].includes(e.key)) {
-        e.preventDefault(); if (flying()) return;
-        flight.current = null; moved.current = true; void (e.key === '+' || e.key === '=' ? flow.zoomIn : flow.zoomOut)({ duration: duration / 4 }); return;
+        e.preventDefault(); const closer = e.key === '+' || e.key === '=';
+        if (flying()) return zoomOnTheWay(closer ? 1.2 : 1 / 1.2, screen().width / 2, screen().height / 2);
+        flight.current = null; moved.current = true; void (closer ? flow.zoomIn : flow.zoomOut)({ duration: duration / 4 }); return;
       }
       if (command) {
         if (letter === 's') { e.preventDefault(); void flushRef.current(); }
@@ -698,7 +713,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
     <div ref={stage} className={`slides-stage is-${tool}`}
       onDoubleClick={e => { if (!presenting && tool === 'select' && e.target instanceof Element && e.target.classList.contains('react-flow__pane')) addText(point(e)); }}>
       <ReactFlow<SlideNodeType> nodes={nodes} edges={[]} nodeTypes={nodeTypes}
-        defaultViewport={initial.data.viewport} minZoom={.02} maxZoom={5}
+        defaultViewport={initial.data.viewport} minZoom={MIN_ZOOM} maxZoom={MAX_ZOOM}
         onInit={openAt}
         onNodesChange={onNodesChange} onNodeDragStart={startDrag} onSelectionDragStart={startDrag}
         onMove={(_, v) => { view.current = v; repaint(); }}
