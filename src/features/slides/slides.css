@@ -152,6 +152,8 @@
 .slides-editor.is-idle *{cursor:none!important}
 .slides-editor.is-presenting *:focus{outline:none;box-shadow:none}
 .slides-editor .react-flow__panel:has(.slides-mini){margin:10px}
+.slides-sending{display:flex;align-items:center;gap:9px;padding:9px 14px;border:1px solid hsl(var(--border));border-radius:12px;background:hsl(var(--card));box-shadow:0 8px 28px #0008;font-size:13px;font-variant-numeric:tabular-nums}
+.slides-sending svg{width:15px;height:15px}.slides-sending button{margin-left:4px;padding:4px 9px;border-radius:7px;background:hsl(var(--secondary));font-size:12px}
 .slides-mini{display:flex;align-items:center;gap:2px;padding:3px;border:1px solid #ffffff1f;border-radius:10px;background:#18181be6;color:#d4d4d8;font-size:12px;line-height:1}
 .slides-mini button{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 9px;border-radius:7px}
 .slides-mini svg{width:13px;height:13px}.slides-mini button:hover,.slides-mini button[aria-pressed=true]{color:#fff;background:#ffffff1f}

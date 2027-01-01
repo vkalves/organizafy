@@ -59,6 +59,14 @@ export default function Slides() {
       const { error } = await storage.from('media').upload(storagePath, file, { contentType: file.type, upsert: false });
       if (error) throw error;
       return { storagePath, src: storage.from('media').getPublicUrl(storagePath).data.publicUrl };
+    }}
+    onDownload={async ({ src, storagePath }) => {
+      try {
+        if (!storagePath) return await (await fetch(src!)).blob();
+        const { data, error } = await storage.from('media').download(storagePath);
+        if (error) throw error;
+        return data as Blob;
+      } catch { throw new Error('o arquivo não pôde ser baixado. Arraste o vídeo de novo para o slide, que ele já entra convertido.'); }
     }} />;
   return <div className="mx-auto min-w-0 max-w-5xl space-y-5">
     <header className="page-header">

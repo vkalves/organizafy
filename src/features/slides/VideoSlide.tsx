@@ -3,10 +3,10 @@ import { Play } from 'lucide-react';
 import { useFile } from './loading';
 import { FileMessage } from './SlideImage';
 
-type Props = { src?: string; name?: string; presenting: boolean; muted?: boolean; onDimensions?: (width: number, height: number) => void };
+type Props = { src?: string; name?: string; presenting: boolean; muted?: boolean; onConvert?: () => Promise<void>; onDimensions?: (width: number, height: number) => void };
 function videoErrorMessage(code?: number) {
   if (code === 2) return 'Não foi possível baixar o vídeo. Confira sua conexão e tente novamente.';
-  if (code === 3 || code === 4) return 'O navegador não conseguiu reproduzir este arquivo. Use MP4 com vídeo H.264 e áudio AAC.';
+  if (code === 3 || code === 4) return 'Este navegador não abre este vídeo. Ele pode ser MP4 e mesmo assim ter sido gravado em outro formato, como o H.265.';
   return 'Não foi possível carregar o vídeo. Tente novamente ou adicione outro arquivo.';
 }
 
@@ -17,13 +17,14 @@ function videoErrorMessage(code?: number) {
 const WHOLE = 4;
 let whole = 0;
 
-export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props) {
+export function VideoSlide({ src, name, presenting, muted, onConvert, onDimensions }: Props) {
   const player = useRef<HTMLVideoElement>(null);
   const file = useFile(src, player, { later: true }), { state } = file;
   const opening = state === 'waiting' || state === 'asked';
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState('');
   const [paused, setPaused] = useState(true);
+  const [converting, setConverting] = useState(false);
   const [preload, setPreload] = useState<'auto' | 'metadata'>('metadata');
   useEffect(() => {
     if (whole >= WHOLE) return;
@@ -60,6 +61,7 @@ export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props
     video.load(); video.currentTime = time;
     if (wanted.current) void video.play().catch(() => undefined);
   };
+  const convert = onConvert && (() => { setConverting(true); void onConvert().finally(() => setConverting(false)); });
   const retry = () => { tries.current = 0; file.ask(); };
   const toggle = () => {
     const video = player.current;
@@ -87,7 +89,7 @@ export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props
         onLoadedData={e => {
           const video = e.currentTarget;
           onDimensions?.(video.videoWidth, video.videoHeight);
-          if (!video.videoWidth) { setError('Este arquivo não contém uma imagem de vídeo que o navegador consiga reproduzir. Use MP4 com vídeo H.264 e áudio AAC.'); return file.broken(); }
+          if (!video.videoWidth) { setError('Este navegador não mostra a imagem deste vídeo. Ele pode ser MP4 e mesmo assim ter sido gravado em outro formato, como o H.265.'); return file.broken(); }
           file.loaded();
           if (wanted.current && video.paused) void video.play().catch(() => undefined);
           setPaused(video.paused);
@@ -109,7 +111,10 @@ export function VideoSlide({ src, name, presenting, muted, onDimensions }: Props
         <span className={presenting ? undefined : 'is-button'} onClick={e => { if (e.detail > 1 || e.shiftKey || e.ctrlKey || e.metaKey) return; signed.current = e.timeStamp; toggle(); }}><Play /></span>
       </div>}
       {!presenting && opening && !slow && <div role="status" className="slide-video-loading">Carregando vídeo…</div>}
-      {!presenting && (slow || !opening && state !== 'ready') && <FileMessage onRetry={retry}>
+      {/* What the browser cannot open will not open by asking again. */}
+      {!presenting && state === 'broken' && convert ? <FileMessage action="Converter vídeo" onRetry={converting ? undefined : convert}>
+        {converting ? 'Convertendo o vídeo. Ele aparece aqui quando ficar pronto.' : error}
+      </FileMessage> : !presenting && (slow || !opening && state !== 'ready') && <FileMessage onRetry={retry}>
         {slow ? 'O vídeo está demorando para abrir. Tente reproduzir ou carregar novamente.' : state === 'gone' ? 'Este arquivo não existe mais. Adicione o vídeo de novo.' : state === 'refused' ? videoErrorMessage(2) : error}
       </FileMessage>}
     </div>

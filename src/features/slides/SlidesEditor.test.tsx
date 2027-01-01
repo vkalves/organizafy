@@ -2,6 +2,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SlidesEditor } from './SlidesEditor';
 import { emptySlides, type SlideNode } from './types';
+import { prepare } from './incoming';
+
+vi.mock('./incoming', async original => { const real = await original<typeof import('./incoming')>(); return { ...real, prepare: vi.fn(real.prepare) }; });
 
 beforeAll(() => {
   vi.stubGlobal('ResizeObserver', class { callback: ResizeObserverCallback; constructor(callback: ResizeObserverCallback) { this.callback = callback; } observe(target: Element) { queueMicrotask(() => this.callback([{ target, contentRect: target.getBoundingClientRect() } as ResizeObserverEntry], this as unknown as ResizeObserver)); } unobserve() {} disconnect() {} });
@@ -153,6 +156,64 @@ describe('SlidesEditor interaction and persistence', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Salvar agora' }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     expect(onSave.mock.lastCall[1].nodes[0].data).toMatchObject({ kind: 'video', src: 'https://example.com/a.mp4', storagePath: 'tester/slides/a.mp4' });
+  });
+  describe('what is dropped on the page', () => {
+    const drop = (target: Element | Window, files: File[], data: Record<string, string> = {}) => {
+      const event = new Event('drop', { bubbles: true, cancelable: true });
+      Object.assign(event, { clientX: 500, clientY: 350, dataTransfer: { files, types: [...(files.length ? ['Files'] : []), ...Object.keys(data)], getData: (type: string) => data[type] ?? '' } });
+      fireEvent(target, event); return event;
+    };
+    const realFetch = globalThis.fetch;
+    afterEach(() => { globalThis.fetch = realFetch; });
+    it('takes an image dropped anywhere, even out of the panel', async () => {
+      const { onUpload } = setup(), image = new File(['x'], 'foto.png', { type: 'image/png' });
+      onUpload.mockResolvedValue({ src: 'https://example.com/foto.png', storagePath: 'tester/slides/foto.png' });
+      expect(drop(document.body, [image]).defaultPrevented).toBe(true);
+      await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(1));
+      expect(onUpload).toHaveBeenCalledWith(image);
+    });
+    it('looks for the image when the other page only gives its address', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['x'], { type: 'image/jpeg' }) });
+      const { onUpload } = setup();
+      onUpload.mockResolvedValue({ src: 'https://example.com/foto.jpg', storagePath: 'tester/slides/foto.jpg' });
+      drop(document.body, [], { 'text/html': '<img src="https://other.com/foto.jpg">', 'text/uri-list': 'https://other.com/foto.jpg' });
+      await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(1));
+      expect(fetch).toHaveBeenCalledWith('https://other.com/foto.jpg');
+      expect(onUpload.mock.lastCall![0]).toMatchObject({ name: 'foto.jpg', type: 'image/jpeg' });
+    });
+    it('leaves alone a link for a text field and what is dragged from the page itself', () => {
+      const { onUpload } = setup(), link = { 'text/uri-list': 'https://other.com/foto.jpg' };
+      expect(drop(screen.getByLabelText('Título da apresentação'), [], link).defaultPrevented).toBe(false);
+      fireEvent(window, new Event('dragstart'));
+      expect(drop(document.body, [], link).defaultPrevented).toBe(false);
+      fireEvent(window, new Event('dragend'));
+      expect(onUpload).not.toHaveBeenCalled();
+    });
+  });
+  it('shows how the conversion of a video goes, and lets it be cancelled', async () => {
+    vi.mocked(prepare).mockImplementationOnce((_file, progress, signal) => new Promise((_, reject) => { progress(42); signal!.addEventListener('abort', () => reject(signal!.reason)); }));
+    const { onUpload } = setup();
+    fireEvent.change(document.querySelector('input[accept^="video/"]')!, { target: { files: [new File(['x'], 'iphone.mp4', { type: 'video/mp4' })] } });
+    expect(await screen.findByText('Convertendo vídeo… 42%')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await waitFor(() => expect(screen.queryByText(/Convertendo vídeo/)).toBeNull());
+    expect(onUpload).not.toHaveBeenCalled();
+  });
+  it('converts a video that is already in the panel, in its place', async () => {
+    const ready = new File(['h264'], 'iphone.mp4', { type: 'video/mp4' });
+    vi.mocked(prepare).mockResolvedValueOnce(ready);
+    const video: SlideNode = { ...text('v', 0), data: { kind: 'video', src: 'https://example.com/old.mp4', storagePath: 'tester/slides/old.mp4', name: 'iphone.mp4' } as SlideNode['data'] };
+    const onSave = vi.fn().mockResolvedValue(true), onUpload = vi.fn().mockResolvedValue({ src: 'https://example.com/new.mp4', storagePath: 'tester/slides/new.mp4' }), onDownload = vi.fn().mockResolvedValue(new Blob(['h265']));
+    render(<SlidesEditor row={{ ...row(), data: { ...emptySlides(), nodes: [video] } }} userId="tester" onSave={onSave} onBack={vi.fn()} onUpload={onUpload} onDownload={onDownload} />);
+    await waitFor(() => expect(document.querySelector('video')).not.toBeNull());
+    fireEvent.loadedData(document.querySelector('video')!);
+    fireEvent.click(await screen.findByRole('button', { name: 'Converter vídeo' }));
+    await waitFor(() => expect(onUpload).toHaveBeenCalledWith(ready));
+    expect(onDownload.mock.lastCall![0]).toMatchObject({ storagePath: 'tester/slides/old.mp4' });
+    await waitFor(() => expect(screen.queryByText('Enviando arquivo…')).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: 'Salvar agora' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.lastCall![1].nodes[0]).toMatchObject({ id: 'v', position: { x: 0, y: 0 }, data: { src: 'https://example.com/new.mp4', storagePath: 'tester/slides/new.mp4' } });
   });
   it('restores an unsaved recovery draft without exposing another user’s draft', async () => {
     localStorage.setItem('organizafyd:slides:tester:board-test', JSON.stringify({ title: 'Recuperado', data: emptySlides(), at: Date.now() + 100000 }));

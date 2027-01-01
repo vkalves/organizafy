@@ -39,17 +39,34 @@ describe('video loading and drag area', () => {
     // The browser says the same when the server refuses a file, so it is asked for again before blaming the file.
     expect(screen.getByRole('status')).toHaveTextContent('Carregando vídeo');
     await pass(1000); fireEvent.error(player); await pass(2000); fireEvent.error(player);
-    expect(screen.getByRole('status')).toHaveTextContent('H.264');
+    expect(screen.getByRole('status')).toHaveTextContent('H.265');
     fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }));
     expect(screen.getByRole('status')).toHaveTextContent('Carregando vídeo');
     expect(player).not.toHaveAttribute('src'); await turn(); expect(player).toHaveAttribute('src');
+  });
+  it('offers to convert an MP4 whose picture the browser does not show', async () => {
+    let finish = () => {};
+    const onConvert = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+    const { rerender } = render(<VideoSlide src="https://example.com/video.mp4" presenting={false} onConvert={onConvert} />);
+    // Only the sound of it plays, so it arrives without a size.
+    await turn(); fireEvent.loadedData(screen.getByLabelText('Vídeo do slide'));
+    expect(screen.getByRole('status')).toHaveTextContent('Ele pode ser MP4');
+    expect(screen.queryByRole('button', { name: 'Tentar novamente' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Converter vídeo' }));
+    expect(onConvert).toHaveBeenCalledOnce();
+    expect(screen.getByRole('status')).toHaveTextContent('Convertendo o vídeo');
+    expect(screen.queryByRole('button', { name: 'Converter vídeo' })).toBeNull();
+    await act(async () => finish());
+    expect(screen.getByRole('button', { name: 'Converter vídeo' })).toBeVisible();
+    rerender(<VideoSlide src="https://example.com/video.mp4" presenting onConvert={onConvert} />);
+    expect(screen.queryByRole('status')).toBeNull();
   });
   it('explains at once what arrived and cannot be read', async () => {
     render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
     const player = screen.getByLabelText('Vídeo do slide');
     Object.defineProperty(player, 'error', { value: { code: 3 } });
     await turn(); fireEvent.error(player);
-    expect(screen.getByRole('status')).toHaveTextContent('H.264');
+    expect(screen.getByRole('status')).toHaveTextContent('H.265');
   });
   it('says when the file no longer exists', async () => {
     server({ type: 'cors', status: 404 });
@@ -119,7 +136,7 @@ describe('video loading and drag area', () => {
   it('detects files with duration but no decodable video track', () => {
     render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);
     fireEvent.loadedData(screen.getByLabelText('Vídeo do slide'));
-    expect(screen.getByRole('status')).toHaveTextContent('não contém uma imagem de vídeo');
+    expect(screen.getByRole('status')).toHaveTextContent('não mostra a imagem deste vídeo');
   });
   it('takes the drag area away during presentation without remounting the video', () => {
     const { rerender } = render(<VideoSlide src="https://example.com/video.mp4" presenting={false} />);

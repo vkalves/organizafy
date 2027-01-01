@@ -28,7 +28,7 @@ export const SlideNode = memo(function SlideNode({ id, data, selected, width, he
         <textarea autoFocus aria-label="Texto do slide" rows={1} className={`nodrag nowheel ${className}`} value={data.text || ''} style={textStyle(data)} onFocus={e => e.target.select()} onChange={e => ctx.patch(id, e.target.value)} onBlur={() => ctx.edit(null)} onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') ctx.edit(null); }} /> :
         <div className={className} style={textStyle(data)}>{data.text}</div>)}
       {data.kind === 'image' && <SlideImage key={data.src} src={data.src} alt={data.name || 'Imagem do slide'} quiet={ctx.presenting} onSize={(w, h) => ctx.mediaSize(id, data.src, w, h)} />}
-      {data.kind === 'video' && <VideoSlide key={data.src} src={data.src} name={data.name} presenting={ctx.presenting} muted={ctx.muted} onDimensions={(w, h) => ctx.mediaSize(id, data.src, w, h)} />}
+      {data.kind === 'video' && <VideoSlide key={data.src} src={data.src} name={data.name} presenting={ctx.presenting} muted={ctx.muted} onConvert={() => ctx.convert(id)} onDimensions={(w, h) => ctx.mediaSize(id, data.src, w, h)} />}
       <StaticContent data={data} />
     </div>
   </>;
