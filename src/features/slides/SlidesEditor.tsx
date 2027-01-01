@@ -80,7 +80,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
   const [guides, setGuides] = useState<Guide[]>([]);
   const [status, setStatus] = useState('Salvo');
   /** Which file is being sent, while there is one. */
-  const [uploading, setUploading] = useState('');
+  const [uploading, setUploading] = useState(''), [converting, setConverting] = useState('');
   const [linkKind, setLinkKind] = useState<'image' | 'video' | null>(null);
   const [link, setLink] = useState('');
   const [help, setHelp] = useState(false);
@@ -282,66 +282,82 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
     if (mounted.current) insert([node], { at });
     return node.id;
   };
-  /** One after the other, so that something added while a file is on its way waits for its turn. */
-  const queue = useRef(Promise.resolve());
-  const upload = (files: FileList | File[], at?: Point) => { const list = Array.from(files); if (list.length) queue.current = queue.current.then(() => send(list, at)); };
-  /** Stops a video that is being converted, which can take long. */
-  const converting = useRef<AbortController | null>(null);
-  const convert = async (file: File) => {
-    const stop = converting.current = new AbortController();
-    try { return await prepare(file, percent => { if (mounted.current) setUploading(`Convertendo vídeo… ${percent}%`); }, stop.signal); } finally { converting.current = null; }
+  /** Files are sent and go into the panel one after the other. */
+  const queue = useRef(Promise.resolve()), sending = useRef(0);
+  const inTurn = <T,>(job: () => Promise<T>, text = '') => {
+    sending.current++;
+    const turn = queue.current.then(() => { if (mounted.current) setUploading(text); return job(); });
+    queue.current = turn.then(() => {}, () => {}).then(() => { if (!--sending.current && mounted.current) setUploading(''); });
+    return turn;
   };
+  /** Videos that are being converted, all at the same time, and how much of each is done. */
+  const going = useRef(new Map<object, number>()), stop = useRef(new AbortController());
+  const progress = (key: object, percent?: number) => {
+    const all = going.current;
+    if (percent === undefined) all.delete(key); else all.set(key, percent);
+    // Those that are done still count, or the total would go back.
+    if ([...all.values()].every(done => done === 100)) all.clear();
+    if (mounted.current) setConverting(all.size ? `Convertendo ${all.size > 1 ? `${all.size} vídeos` : 'vídeo'}… ${Math.floor([...all.values()].reduce((a, b) => a + b) / all.size)}%` : '');
+  };
+  const convert = async (file: File | Promise<File>, started?: () => void) => {
+    const key = {};
+    if (file instanceof Promise) progress(key, 0);
+    try {
+      const ready = await prepare(await file, percent => { started?.(); progress(key, percent); }, stop.current.signal);
+      if (going.current.has(key)) progress(key, 100);
+      return ready;
+    } catch (error) { progress(key); throw error; }
+  };
+  const cancel = () => { stop.current.abort(); stop.current = new AbortController(); };
   const failed = (what: string, error: unknown) => {
-    if (error instanceof DOMException && error.name === 'AbortError') return;
+    if (!mounted.current || error instanceof DOMException && error.name === 'AbortError') return;
     const detail = error && typeof error === 'object' && 'message' in error ? String(error.message) : 'Tente novamente.';
     toast.error(`${what}: ${detail}`);
   };
-  const send = async (list: File[], at?: Point) => {
+  const upload = (files: FileList | File[], at?: Point) => {
+    const list = Array.from(files).flatMap<{ file: File; kind: 'image' | 'video'; ready: Promise<File>; converting: Promise<void> }>(file => {
+      const kind = kindOf(file);
+      if (!kind) toast.error(`Formato não aceito: ${file.name}`);
+      else if (file.size > 50 * 1024 * 1024) toast.error(`${file.name}: o limite é 50 MB por arquivo.`);
+      else { let started = () => {}; const converting = new Promise<void>(resolve => { started = resolve; }), ready = convert(file, started); return [{ file, kind, ready, converting }]; }
+      return [];
+    });
     const added: string[] = [];
-    try {
-      for (const [i, file] of list.entries()) {
+    const send = (first: number): Promise<void> => inTurn(async () => {
+      for (let i = first; i < list.length; i++) {
+        const { file, kind, ready, converting } = list[i];
+        // A conversion takes long. What was added later goes first, and the rest of these goes on, in order, when it is done.
+        if (await Promise.race([ready.then(() => false, () => false), converting.then(() => true)])) return void ready.catch(() => {}).then(() => send(i));
         if (!mounted.current) return;
         setUploading(list.length > 1 ? `Enviando ${i + 1} de ${list.length}…` : 'Enviando arquivo…');
-        const kind = kindOf(file);
-        if (!kind) { toast.error(`Formato não aceito: ${file.name}`); continue; }
-        if (file.size > 50 * 1024 * 1024) { toast.error(`${file.name}: o limite é 50 MB por arquivo.`); continue; }
         try {
-          const ready = await convert(file);
-          if (!mounted.current) return;
-          if (ready !== file) setUploading('Enviando arquivo…');
-          const media = await callbacks.current.onUpload(ready);
-          if (mounted.current) added.push(await addMedia(kind, media.src, file.name, ready, media.storagePath, added.length ? undefined : at));
-        } catch (error) { if (mounted.current) failed(`Não foi possível adicionar ${file.name}`, error); }
+          const media = await ready, { src, storagePath } = await callbacks.current.onUpload(media);
+          if (mounted.current) added.push(await addMedia(kind, src, file.name, media, storagePath, added.length ? undefined : at));
+        } catch (error) { failed(`Não foi possível adicionar ${file.name}`, error); }
       }
       if (mounted.current && added.length > 1 && !editingRef.current) { const ids = new Set(added); setItems(items => onlySelect(items, ids)); reveal(ids); }
-    } finally { if (mounted.current) setUploading(''); }
+    });
+    if (list.length) void send(0);
   };
   /** What was dragged from another page without its file, which is looked for where it is. */
-  const fetchDragged = async (address: string, at?: Point) => {
-    setUploading('Buscando imagem…');
-    try {
-      const file = await fileAt(address).catch(() => null), link = safeMediaUrl(address);
-      if (!mounted.current) return;
-      if (file) return await send([file], at);
-      if (link && await mediaDimensions('image', link)) return void await addMedia('image', link, 'Imagem', link, undefined, at);
-      toast.error('Não foi possível pegar essa imagem do outro site. Salve no computador e arraste o arquivo, ou copie a imagem e cole aqui com Ctrl+V.');
-    } finally { if (mounted.current) setUploading(''); }
-  };
+  const fetchDragged = (address: string, at?: Point) => inTurn(async () => {
+    const file = await fileAt(address).catch(() => null), link = safeMediaUrl(address);
+    if (!mounted.current) return;
+    if (file) upload([file], at);
+    else if (link && await mediaDimensions('image', link)) await addMedia('image', link, 'Imagem', link, undefined, at);
+    else toast.error('Não foi possível pegar essa imagem do outro site. Salve no computador e arraste o arquivo, ou copie a imagem e cole aqui com Ctrl+V.');
+  }, 'Buscando imagem…');
   /** Makes a video that is already in the panel one that every browser shows. */
-  const convertNode = (id: string) => queue.current = queue.current.then(async () => {
-    const node = nodesRef.current.find(n => n.id === id);
-    if (!node || !mounted.current) return;
-    const name = node.data.name || 'video.mp4';
-    setUploading('Buscando vídeo…');
+  const convertNode = async (id: string) => {
+    const find = () => nodesRef.current.find(n => n.id === id), node = find();
+    if (!node) return;
     try {
-      const blob = await callbacks.current.onDownload(node.data), ready = await convert(new File([blob], name, { type: 'video/mp4' }));
-      if (!mounted.current) return;
-      setUploading('Enviando arquivo…');
-      const media = await callbacks.current.onUpload(ready);
-      if (mounted.current) change(items => items.map(n => n.id === id ? { ...n, data: { ...n.data, ...media } } : n));
-    } catch (error) { if (mounted.current) failed('Não foi possível converter o vídeo', error); }
-    finally { if (mounted.current) setUploading(''); }
-  });
+      const ready = await convert(callbacks.current.onDownload(node.data).then(blob => new File([blob], node.data.name || 'video.mp4', { type: 'video/mp4' })));
+      if (!mounted.current || !find()) return;
+      const media = await inTurn(() => callbacks.current.onUpload(ready), 'Enviando arquivo…');
+      if (mounted.current && find()) change(items => items.map(n => n.id === id ? { ...n, data: { ...n.data, ...media } } : n));
+    } catch (error) { failed('Não foi possível converter o vídeo', error); }
+  };
   const remove = () => { if (!nodesRef.current.some(n => n.selected)) return; change(ns => ns.filter(n => !n.selected)); write(null); };
   const duplicate = () => insert(copies(nodesRef.current.filter(n => n.selected)), { copy: true });
   const layer = (to: 'front' | 'back') => change(ns => ns.map(n => n.selected ? { ...n, zIndex: to === 'front' ? Math.max(0, ...ns.map(i => i.zIndex || 0)) + 1 : Math.min(0, ...ns.map(i => i.zIndex || 0)) - 1 } : n));
@@ -382,9 +398,9 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
   }, [serialized, cacheKey]);
   useEffect(() => {
     mounted.current = true;
-    const warn = (e: BeforeUnloadEvent) => { if (saved.current !== latest.current) { e.preventDefault(); e.returnValue = ''; } };
+    const warn = (e: BeforeUnloadEvent) => { if (saved.current !== latest.current || sending.current || going.current.size) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
-    return () => { mounted.current = false; converting.current?.abort(); window.removeEventListener('beforeunload', warn); void flushRef.current(); };
+    return () => { mounted.current = false; cancel(); window.removeEventListener('beforeunload', warn); void flushRef.current(); };
   }, []);
 
   // --- Full screen
@@ -607,7 +623,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
       const at = stage.current?.contains(e.target as Element) ? onLine(point(e)) : undefined, { files } = e.dataTransfer!;
       if (files.length) return upload(files, at);
       const address = draggedAddress(e.dataTransfer!);
-      if (address) queue.current = queue.current.then(() => fetchDragged(address, at));
+      if (address) void fetchDragged(address, at);
     };
     const events = { dragstart: start, dragend: end, dragover: over, drop };
     for (const [name, act] of Object.entries(events)) window.addEventListener(name, act as EventListener);
@@ -678,7 +694,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
   const steps = <><IconButton label="Desfazer" disabled={!history.current.length} onClick={undo}><Undo2 /></IconButton><IconButton label="Refazer" disabled={!future.current.length} onClick={redo}><Redo2 /></IconButton></>;
   const editor = <div className={`slides-editor ${fullscreen ? 'is-fullscreen' : ''} ${presenting ? 'is-presenting' : ''} ${presenting && idle && !drawing ? 'is-idle' : ''}`} data-testid="slides-editor" onClick={release}>
     {!fullscreen && <header className="slides-header">
-      <IconButton label="Voltar aos slides" disabled={!!uploading} onClick={async () => { if (await flush()) onBack(); }}><ArrowLeft /></IconButton>
+      <IconButton label="Voltar aos slides" disabled={!!(uploading || converting)} onClick={async () => { if (await flush()) onBack(); }}><ArrowLeft /></IconButton>
       <input aria-label="Título da apresentação" maxLength={140} value={title} onChange={e => setTitle(e.target.value)} className="min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none" />
       {saving}
       <IconButton label="Salvar agora" onClick={() => void flush()}><Save /></IconButton>
@@ -742,7 +758,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDo
         {presenting ? <span className="slides-step sr-only" aria-live="polite">{overview ? 'Tudo' : `${step + 1} / ${stops.length}`}</span>
           : drawing ? <Panel position="top-center"><div className="slides-selection" role="toolbar" aria-label="Opções do desenho"><Colors label="Cor do lápis" value={penColor} onChange={setPenColor} /><Thickness value={penWidth} onChange={setPenWidth} /><button type="button" className="slides-textbutton" onClick={toggleDrawing}>Pronto</button></div></Panel>
           : selection.length > 0 && !editing && <Panel position="top-center"><SelectionBar selection={selection} patch={patch} setTextSize={setTextSize} checkpoint={checkpoint} caption={caption} arrange={arrange} layer={layer} duplicate={duplicate} remove={remove} /></Panel>}
-        {!presenting && uploading && <Panel position="bottom-center"><div className="slides-sending" role="status"><Loader2 className="animate-spin" aria-hidden="true" />{uploading}{converting.current && <button type="button" onClick={() => converting.current?.abort()}>Cancelar</button>}</div></Panel>}
+        {!presenting && (uploading || converting) && <Panel position="bottom-center"><div className="slides-sending" role="status"><Loader2 className="animate-spin" aria-hidden="true" />{converting || uploading}{converting && <button type="button" onClick={cancel}>Cancelar</button>}</div></Panel>}
         {presenting && (hint || atTop && !idle) && <Panel position="top-right"><div className="slides-mini" role="toolbar" aria-label="Tela cheia"
           // A finger at the top of the screen makes the buttons appear under it, and that touch is not for them.
           onPointerDown={e => { e.currentTarget.dataset.pressed = 'true'; }} onClickCapture={e => { if (e.detail && !e.currentTarget.dataset.pressed) { e.stopPropagation(); release(e); } }}>

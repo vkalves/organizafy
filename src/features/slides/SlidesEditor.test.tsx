@@ -199,6 +199,31 @@ describe('SlidesEditor interaction and persistence', () => {
     await waitFor(() => expect(screen.queryByText(/Convertendo vídeo/)).toBeNull());
     expect(onUpload).not.toHaveBeenCalled();
   });
+  it('converts several videos at once, adds them in order, and does not hold back what is dropped later', async () => {
+    const going: Record<string, { progress: (percent: number) => void; end: () => void; fail: () => void }> = {};
+    vi.mocked(prepare).mockImplementation(async (file, progress) => file.type !== 'video/mp4' ? file : new Promise((resolve, reject) => { progress(0); going[file.name] = { progress, end: () => resolve(file), fail: () => reject(new Error('com defeito')) }; }));
+    try {
+      const { onUpload } = setup(), sent = () => onUpload.mock.calls.map(([file]) => file.name), input = (kind: string) => document.querySelector(`input[accept^="${kind}/"]`)!;
+      const video = (name: string) => new File(['x'], name, { type: 'video/mp4' });
+      fireEvent.change(input('video'), { target: { files: [video('1.mp4'), video('2.mp4'), video('3.mp4')] } });
+      expect(await screen.findByText('Convertendo 3 vídeos… 0%')).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Voltar aos slides' })).toBeDisabled();
+      fireEvent.change(input('image'), { target: { files: [new File(['x'], 'foto.png', { type: 'image/png' })] } });
+      await waitFor(() => expect(sent()).toEqual(['foto.png']));
+      act(() => going['1.mp4'].progress(30));
+      expect(screen.getByText('Convertendo 3 vídeos… 10%')).toBeVisible();
+      // The second one is ready first, and waits for the first one. What is done still counts.
+      await act(async () => going['2.mp4'].end());
+      expect(screen.getByText('Convertendo 3 vídeos… 43%')).toBeVisible();
+      expect(sent()).toEqual(['foto.png']);
+      await act(async () => going['1.mp4'].end());
+      await waitFor(() => expect(sent()).toEqual(['foto.png', '1.mp4', '2.mp4']));
+      await act(async () => going['3.mp4'].fail());
+      await waitFor(() => expect(screen.queryByText(/Convertendo/)).toBeNull());
+      await waitFor(() => expect(document.querySelectorAll('.react-flow__node')).toHaveLength(3));
+      expect(screen.getByRole('button', { name: 'Voltar aos slides' })).toBeEnabled();
+    } finally { vi.mocked(prepare).mockReset(); }
+  });
   it('converts a video that is already in the panel, in its place', async () => {
     const ready = new File(['h264'], 'iphone.mp4', { type: 'video/mp4' });
     vi.mocked(prepare).mockResolvedValueOnce(ready);
