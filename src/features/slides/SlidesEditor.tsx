@@ -2,12 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { createPortal } from 'react-dom';
 import { ReactFlow, ReactFlowProvider, Background, Panel, ViewportPortal, applyNodeChanges, useKeyPress, useReactFlow, type NodeChange, type Viewport } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { ArrowLeft, EyeOff, Hand, HelpCircle, ImagePlus, Link2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Redo2, Save, Scan, Shapes, Smile, SquarePen, Type, Undo2, Video, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, EyeOff, Hand, HelpCircle, ImagePlus, Link2, Loader2, Maximize2, Minimize2, MoreHorizontal, MousePointer2, Pencil, Redo2, Save, Scan, Shapes, Smile, SquarePen, Type, Undo2, Video, Volume2, VolumeX } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { SlideContext } from './context';
 import { boundsOf, boxOf, cameraFor, centerOf, CLOSE_UP, findGroups, levelOf, nearest, place, resizeText, touching, type Box } from './groups';
+import { draggedAddress, fileAt, kindOf, prepare } from './incoming';
 import { arrange as arrangeNodes, type Arrangement } from './layout';
 import { mediaBox, mediaDimensions } from './media';
 import { openData } from './open';
@@ -42,8 +43,8 @@ type Tool = 'select' | 'hand' | 'pencil';
 /** On the page, or on the whole screen: with nothing but the slide, or with the tools to edit it. */
 type Mode = 'page' | 'slide' | 'edit';
 type Snapshot = { title: string; data: SlideData };
-type Props = { fitOnOpen?: boolean; row: SlideRow; userId: string; onBack: () => void; onSave: (title: string, data: SlideData) => Promise<boolean>; onUpload: (file: File) => Promise<{ src: string; storagePath: string }> };
-function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Props) {
+type Props = { fitOnOpen?: boolean; row: SlideRow; userId: string; onBack: () => void; onSave: (title: string, data: SlideData) => Promise<boolean>; onUpload: (file: File) => Promise<{ src: string; storagePath: string }>; onDownload?: (data: SlideItem) => Promise<Blob> };
+function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload, onDownload = async ({ src }) => (await fetch(src!)).blob() }: Props) {
   void fitOnOpen;
   const placeholder = useRef<HTMLDivElement>(null);
   const [portalHost] = useState(() => document.createElement('div'));
@@ -92,7 +93,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   const videoInput = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   const flow = useReactFlow<SlideNodeType>();
-  const callbacks = useRef({ onSave, onUpload }); callbacks.current = { onSave, onUpload };
+  const callbacks = useRef({ onSave, onUpload, onDownload }); callbacks.current = { onSave, onUpload, onDownload };
   // Looking around is not a change: the position goes along with the next real one.
   const content = (data: SlideData, items: SlideNodeType[]): SlideData => ({ ...data, kind: 'slides', version: 1, nodes: cleanNodes(items), viewport: undefined });
   const serialized = JSON.stringify({ title, data: content(initial.data, nodes) });
@@ -275,20 +276,63 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   /** One after the other, so that something added while a file is on its way waits for its turn. */
   const queue = useRef(Promise.resolve());
   const upload = (files: FileList | File[], at?: Point) => { const list = Array.from(files); if (list.length) queue.current = queue.current.then(() => send(list, at)); };
+  /** Stops a video that is being converted, which can take long. */
+  const converting = useRef<AbortController | null>(null);
+  const convert = async (file: File) => {
+    const stop = converting.current = new AbortController();
+    try { return await prepare(file, percent => { if (mounted.current) setUploading(`Convertendo vídeo… ${percent}%`); }, stop.signal); } finally { converting.current = null; }
+  };
+  const failed = (what: string, error: unknown) => {
+    if (error instanceof DOMException && error.name === 'AbortError') return;
+    const detail = error && typeof error === 'object' && 'message' in error ? String(error.message) : 'Tente novamente.';
+    toast.error(`${what}: ${detail}`);
+  };
   const send = async (list: File[], at?: Point) => {
     const added: string[] = [];
     try {
       for (const [i, file] of list.entries()) {
         if (!mounted.current) return;
         setUploading(list.length > 1 ? `Enviando ${i + 1} de ${list.length}…` : 'Enviando arquivo…');
-        if (!/^(image\/(jpeg|png|webp|gif|avif)|video\/(mp4|webm|ogg|quicktime))$/.test(file.type)) { toast.error(`Formato não aceito: ${file.name}`); continue; }
+        const kind = kindOf(file);
+        if (!kind) { toast.error(`Formato não aceito: ${file.name}`); continue; }
         if (file.size > 50 * 1024 * 1024) { toast.error(`${file.name}: o limite é 50 MB por arquivo.`); continue; }
-        try { const media = await callbacks.current.onUpload(file); if (mounted.current) added.push(await addMedia(file.type.startsWith('image/') ? 'image' : 'video', media.src, file.name, file, media.storagePath, added.length ? undefined : at)); }
-        catch (error) { const detail = error instanceof Error ? error.message : (error && typeof error === "object" && "message" in error ? String(error.message) : "Tente novamente."); toast.error(`Não foi possível enviar ${file.name}: ${detail}`); }
+        try {
+          const ready = await convert(file);
+          if (!mounted.current) return;
+          if (ready !== file) setUploading('Enviando arquivo…');
+          const media = await callbacks.current.onUpload(ready);
+          if (mounted.current) added.push(await addMedia(kind, media.src, file.name, ready, media.storagePath, added.length ? undefined : at));
+        } catch (error) { if (mounted.current) failed(`Não foi possível adicionar ${file.name}`, error); }
       }
       if (mounted.current && added.length > 1 && !editingRef.current) { const ids = new Set(added); setItems(items => onlySelect(items, ids)); reveal(ids); }
     } finally { if (mounted.current) setUploading(''); }
   };
+  /** What was dragged from another page without its file, which is looked for where it is. */
+  const fetchDragged = async (address: string, at?: Point) => {
+    setUploading('Buscando imagem…');
+    try {
+      const file = await fileAt(address).catch(() => null), link = safeMediaUrl(address);
+      if (!mounted.current) return;
+      if (file) return await send([file], at);
+      if (link && await mediaDimensions('image', link)) return void await addMedia('image', link, 'Imagem', link, undefined, at);
+      toast.error('Não foi possível pegar essa imagem do outro site. Salve no computador e arraste o arquivo, ou copie a imagem e cole aqui com Ctrl+V.');
+    } finally { if (mounted.current) setUploading(''); }
+  };
+  /** Makes a video that is already in the panel one that every browser shows. */
+  const convertNode = (id: string) => queue.current = queue.current.then(async () => {
+    const node = nodesRef.current.find(n => n.id === id);
+    if (!node || !mounted.current) return;
+    const name = node.data.name || 'video.mp4';
+    setUploading('Buscando vídeo…');
+    try {
+      const blob = await callbacks.current.onDownload(node.data), ready = await convert(new File([blob], name, { type: 'video/mp4' }));
+      if (!mounted.current) return;
+      setUploading('Enviando arquivo…');
+      const media = await callbacks.current.onUpload(ready);
+      if (mounted.current) change(items => items.map(n => n.id === id ? { ...n, data: { ...n.data, ...media } } : n));
+    } catch (error) { if (mounted.current) failed('Não foi possível converter o vídeo', error); }
+    finally { if (mounted.current) setUploading(''); }
+  });
   const remove = () => { if (!nodesRef.current.some(n => n.selected)) return; change(ns => ns.filter(n => !n.selected)); write(null); };
   const duplicate = () => insert(copies(nodesRef.current.filter(n => n.selected)), { copy: true });
   const layer = (to: 'front' | 'back') => change(ns => ns.map(n => n.selected ? { ...n, zIndex: to === 'front' ? Math.max(0, ...ns.map(i => i.zIndex || 0)) + 1 : Math.min(0, ...ns.map(i => i.zIndex || 0)) - 1 } : n));
@@ -331,7 +375,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     mounted.current = true;
     const warn = (e: BeforeUnloadEvent) => { if (saved.current !== latest.current) { e.preventDefault(); e.returnValue = ''; } };
     window.addEventListener('beforeunload', warn);
-    return () => { mounted.current = false; window.removeEventListener('beforeunload', warn); void flushRef.current(); };
+    return () => { mounted.current = false; converting.current?.abort(); window.removeEventListener('beforeunload', warn); void flushRef.current(); };
   }, []);
 
   // --- Full screen
@@ -536,6 +580,24 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
     const levels = findGroups(nodesRef.current).map(g => levelOf(g, nodesRef.current)), [y] = levels.sort((a, b) => Math.abs(a - p.y) - Math.abs(b - p.y));
     return Math.abs(y - p.y) < 40 / flow.getZoom() ? { x: p.x, y } : p;
   };
+  const dragged = useRef(false);
+  useEffect(() => {
+    // Anywhere on the page, or the browser would leave it to open the file. What is dragged from the page itself is not a new image, and a link can still go into a text field.
+    const brings = (e: DragEvent) => !!e.dataTransfer && !dragged.current && (e.dataTransfer.types.includes('Files') || e.dataTransfer.types.includes('text/uri-list') && !(e.target as Element).closest?.('input,textarea,[contenteditable]'));
+    const start = () => { dragged.current = true; }, end = () => { dragged.current = false; };
+    const over = (e: DragEvent) => { if (brings(e)) e.preventDefault(); };
+    const drop = (e: DragEvent) => {
+      if (!brings(e)) return;
+      e.preventDefault();
+      const at = stage.current?.contains(e.target as Element) ? onLine(point(e)) : undefined, { files } = e.dataTransfer!;
+      if (files.length) return upload(files, at);
+      const address = draggedAddress(e.dataTransfer!);
+      if (address) queue.current = queue.current.then(() => fetchDragged(address, at));
+    };
+    const events = { dragstart: start, dragend: end, dragover: over, drop };
+    for (const [name, act] of Object.entries(events)) window.addEventListener(name, act as EventListener);
+    return () => { for (const [name, act] of Object.entries(events)) window.removeEventListener(name, act as EventListener); };
+  });
   const inkRef = useRef<Point[]>([]);
   const drawing = tool === 'pencil';
   const finishInk = () => {
@@ -583,9 +645,10 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
   });
   // Holding space moves the panel, even over the elements. On a phone, one finger on an empty place does.
   const spaceHeld = useKeyPress('Space');
+  const convertLast = useRef(convertNode); convertLast.current = convertNode;
   // What the elements need. They are drawn again only when they change, and not every time something else moves.
   const forNodes = {
-    mediaSize: useStable(mediaSize), checkpoint: useStable(checkpoint), edit: useStable(edit),
+    mediaSize: useStable(mediaSize), convert: useCallback((id: string) => convertLast.current(id), []), checkpoint: useStable(checkpoint), edit: useStable(edit),
     patch: useStable((id: string, text: string) => { const node = nodesRef.current.find(n => n.id === id); if (node) { setItems(items => reshape(items, node, { text })); reveal(new Set([id]), 0, true); } }),
     scaleText: useStable((id: string, scale: number, fontSize: number) => setItems(items => items.map(n => n.id === id ? { ...n, data: { ...n.data, fontSize: Math.max(12, Math.min(MAX_FONT, Math.round(fontSize * scale * 10) / 10)) } } : n))),
     // After the panel has applied the new width, which would bring back the old height.
@@ -596,11 +659,9 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
 
   /** After a click with the mouse, the space bar is for moving the panel and not for pressing the same button again. */
   const release = (e: ReactMouseEvent) => { const at = document.activeElement; if (e.detail && at instanceof HTMLButtonElement && e.currentTarget.contains(at)) at.blur(); };
-  const saving = <span role="status" className="slides-save-status text-xs text-muted-foreground">{uploading || status}</span>;
+  const saving = <span role="status" className="slides-save-status text-xs text-muted-foreground">{status}</span>;
   const steps = <><IconButton label="Desfazer" disabled={!history.current.length} onClick={undo}><Undo2 /></IconButton><IconButton label="Refazer" disabled={!future.current.length} onClick={redo}><Redo2 /></IconButton></>;
-  const editor = <div className={`slides-editor ${fullscreen ? 'is-fullscreen' : ''} ${presenting ? 'is-presenting' : ''} ${presenting && idle && !drawing ? 'is-idle' : ''}`} data-testid="slides-editor" onClick={release}
-    onDragOver={e => { if (!presenting) e.preventDefault(); }}
-    onDrop={e => { if (presenting) return; e.preventDefault(); upload(e.dataTransfer.files, stage.current?.contains(e.target as Element) ? onLine(point(e)) : undefined); }}>
+  const editor = <div className={`slides-editor ${fullscreen ? 'is-fullscreen' : ''} ${presenting ? 'is-presenting' : ''} ${presenting && idle && !drawing ? 'is-idle' : ''}`} data-testid="slides-editor" onClick={release}>
     {!fullscreen && <header className="slides-header">
       <IconButton label="Voltar aos slides" disabled={!!uploading} onClick={async () => { if (await flush()) onBack(); }}><ArrowLeft /></IconButton>
       <input aria-label="Título da apresentação" maxLength={140} value={title} onChange={e => setTitle(e.target.value)} className="min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none" />
@@ -666,6 +727,7 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         {presenting ? <span className="slides-step sr-only" aria-live="polite">{overview ? 'Tudo' : `${step + 1} / ${stops.length}`}</span>
           : drawing ? <Panel position="top-center"><div className="slides-selection" role="toolbar" aria-label="Opções do desenho"><Colors label="Cor do lápis" value={penColor} onChange={setPenColor} /><Thickness value={penWidth} onChange={setPenWidth} /><button type="button" className="slides-textbutton" onClick={toggleDrawing}>Pronto</button></div></Panel>
           : selection.length > 0 && !editing && <Panel position="top-center"><SelectionBar selection={selection} patch={patch} setTextSize={setTextSize} checkpoint={checkpoint} caption={caption} arrange={arrange} layer={layer} duplicate={duplicate} remove={remove} /></Panel>}
+        {!presenting && uploading && <Panel position="bottom-center"><div className="slides-sending" role="status"><Loader2 className="animate-spin" aria-hidden="true" />{uploading}{converting.current && <button type="button" onClick={() => converting.current?.abort()}>Cancelar</button>}</div></Panel>}
         {presenting && (hint || atTop && !idle) && <Panel position="top-right"><div className="slides-mini" role="toolbar" aria-label="Tela cheia"
           // A finger at the top of the screen makes the buttons appear under it, and that touch is not for them.
           onPointerDown={e => { e.currentTarget.dataset.pressed = 'true'; }} onClickCapture={e => { if (e.detail && !e.currentTarget.dataset.pressed) { e.stopPropagation(); release(e); } }}>
@@ -675,8 +737,8 @@ function Canvas({ fitOnOpen = false, row, userId, onBack, onSave, onUpload }: Pr
         </div></Panel>}
       </ReactFlow>
     </div>
-    <input hidden multiple ref={imageInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" onChange={e => { upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
-    <input hidden multiple ref={videoInput} type="file" accept="video/mp4,video/webm,video/ogg,video/quicktime" onChange={e => { upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+    <input hidden multiple ref={imageInput} type="file" accept="image/*" onChange={e => { upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
+    <input hidden multiple ref={videoInput} type="file" accept="video/*,.mkv,.avi,.wmv,.flv,.mts,.m2ts" onChange={e => { upload(Array.from(e.target.files ?? [])); e.target.value = ''; }} />
     <Dialog open={!!linkKind} onOpenChange={open => { if (!open) setLinkKind(null); }}><DialogContent><DialogHeader><DialogTitle>Imagem ou vídeo por link</DialogTitle></DialogHeader><p className="text-sm text-muted-foreground">Use o endereço direto de uma imagem ou vídeo. Links de páginas do YouTube e Instagram não são arquivos de vídeo.</p><select className="rounded border border-border bg-secondary p-2" aria-label="Tipo de mídia" value={linkKind || 'image'} onChange={e => setLinkKind(e.target.value as 'image' | 'video')}><option value="image">Imagem</option><option value="video">Vídeo</option></select><input aria-label="Endereço da mídia" placeholder="https://…" className="rounded border border-border bg-secondary p-2" value={link} onChange={e => setLink(e.target.value)} /><button className="rounded bg-primary p-2 text-primary-foreground" onClick={() => { const url = safeMediaUrl(link); if (!url) return toast.error('Informe um endereço http ou https válido.'); void addMedia(linkKind!, url, 'Mídia por link', url); setLinkKind(null); }}>Adicionar</button></DialogContent></Dialog>
     <Dialog open={help} onOpenChange={setHelp}><DialogContent><DialogHeader><DialogTitle>Como usar</DialogTitle></DialogHeader><ul className="list-disc space-y-2 pl-4 text-sm">
       <li>O painel é livre e não tem fim. Arraste cada coisa para onde quiser.</li>

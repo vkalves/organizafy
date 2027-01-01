@@ -1,6 +1,8 @@
 import { createContext } from 'react';
 export const SlideContext = createContext({
   mediaSize: (_id: string, _src: string | undefined, _width: number, _height: number) => {},
+  /** Makes a video one that every browser shows. */
+  convert: async (_id: string) => {},
   presenting: false, editing: null as string | null,
   /** All the videos are without sound. */
   muted: false,

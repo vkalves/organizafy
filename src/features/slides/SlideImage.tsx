@@ -3,10 +3,10 @@ import { RefreshCw } from 'lucide-react';
 import { useFile } from './loading';
 
 /** What happened to a file, and a way to ask for it again. */
-export function FileMessage({ children, className = '', onRetry }: { children: ReactNode; className?: string; onRetry: () => void }) {
+export function FileMessage({ children, className = '', action = 'Tentar novamente', onRetry }: { children: ReactNode; className?: string; action?: string; onRetry?: () => void }) {
   return <div className={`slide-video-message ${className}`} role="status">
     <p>{children}</p>
-    <button type="button" className="nodrag nopan" onClick={onRetry}><RefreshCw aria-hidden="true" />Tentar novamente</button>
+    {onRetry && <button type="button" className="nodrag nopan" onClick={onRetry}><RefreshCw aria-hidden="true" />{action}</button>}
   </div>;
 }
 
