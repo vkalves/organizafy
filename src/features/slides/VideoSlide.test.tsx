@@ -15,6 +15,8 @@ describe('video loading and drag area', () => {
     expect(player).not.toHaveAttribute('src'); await turn(); expect(player).toHaveAttribute('src', 'https://example.com/video.mp4');
     expect(player).toHaveAttribute('preload', 'auto');
     expect(player).toHaveClass('nodrag', 'nopan');
+    // The wheel zooms the panel over the player too.
+    expect(player).not.toHaveClass('nowheel');
     expect(screen.getByTestId('video-drag-area').closest('.nodrag')).toBeNull();
     expect(screen.getByRole('status')).toHaveTextContent('Carregando vídeo');
     Object.defineProperty(player, 'videoWidth', { value: 1920 });

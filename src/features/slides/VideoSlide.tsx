@@ -74,7 +74,7 @@ export function VideoSlide({ src, name, presenting, muted, onConvert, onDimensio
   const signed = useRef(-Infinity);
   return <div className="slide-video">
     <div className="slide-video-frame">
-      <video ref={player} className={presenting ? undefined : 'nodrag nopan nowheel'} src={file.src} controls={!presenting} playsInline preload={preload} aria-label={name || 'Vídeo do slide'}
+      <video ref={player} className={presenting ? undefined : 'nodrag nopan'} src={file.src} controls={!presenting} playsInline preload={preload} aria-label={name || 'Vídeo do slide'}
         onClick={() => { if (presenting) toggle(); }}
         onPlay={() => { wanted.current = true; setPaused(false); }}
         onPause={e => { if (!e.currentTarget.error) wanted.current = false; setPaused(true); }}
